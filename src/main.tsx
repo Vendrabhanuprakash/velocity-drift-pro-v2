@@ -1,12 +1,11 @@
-async function startGame() {
-  const [{ default: App }, { createRoot }] = await Promise.all([
-    import('./App'),
-    import('react-dom/client'),
-    import('./index.css'),
-  ]);
-  const root = document.getElementById('root');
-  if (!root) throw new Error('Missing root element');
-  createRoot(root).render(<App />);
-}
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './index.css';
 
-void startGame();
+export function startGame(): void {
+  const rootElement = document.getElementById('root');
+  if (!rootElement) throw new Error('Missing root element');
+
+  bridge.setGameLoadingProgress(60);
+  createRoot(rootElement).render(<App />);
+}

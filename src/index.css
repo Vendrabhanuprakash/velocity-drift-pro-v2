@@ -6,22 +6,26 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
     background-color: #060911;
-    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
     user-select: none;
+    touch-action: none;
+    overscroll-behavior: none;
   }
 }
 
 .font-display {
-  font-family: "Chakra Petch", sans-serif;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 .font-mono-hud {
-  font-family: "JetBrains Mono", monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -48,4 +52,44 @@
   mask-image: radial-gradient(circle at center, transparent 36%, black 85%);
   -webkit-mask-image: radial-gradient(circle at center, transparent 36%, black 85%);
   animation: speedline-spin 0.28s linear infinite;
+}
+
+.game-hud {
+  padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right))
+    max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
+}
+
+.game-panel { touch-action: pan-y; }
+.race-controls { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
+.race-speed { grid-column: 2; }
+.thumb-pad { width: min(42vw, 12rem); min-height: 5.25rem; }
+
+@media (max-width: 639px) {
+  .race-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .race-speed > :first-child { padding: 0.4rem 0.5rem; }
+  .race-speed > :first-child .text-4xl { font-size: 1.55rem; }
+  .steering-pedals button, .drive-pedals button {
+    min-width: 44px;
+    height: 44px;
+    padding-inline: 0.3rem;
+    font-size: 0.65rem;
+  }
+  .steering-pedals button { width: auto; }
+}
+
+@media (min-width: 640px) {
+  .game-hud {
+    padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right))
+      max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  }
+}
+
+@media (max-width: 479px) {
+  .race-tools canvas { width: 87px; height: auto; }
+  .race-tools > :first-child { max-width: 115px; padding-inline: 0.35rem; }
+  .race-tools > :first-child > div { gap: 0.15rem; flex-wrap: wrap; }
+  .race-tools button { padding-inline: 0.35rem; }
+  .race-stats > :first-child { gap: 0.25rem; }
+  .race-stats > :first-child > div { padding-inline: 0.45rem; }
+  .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.25rem 0.65rem; padding-inline: 0.45rem; }
 }

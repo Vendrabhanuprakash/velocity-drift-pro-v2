@@ -8,3 +8,7 @@ coverage/
 !.env.example
 
 velocity-drift-pro.zip
+velocity-drift-pro-playgama.zip
+
+*.zip
+*.bak

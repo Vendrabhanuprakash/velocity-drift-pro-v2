@@ -20,16 +20,18 @@ import {
 import { HudTelemetry, InputState, LevelId } from '../types/racing';
 import { LEVEL_LIST } from '../game/levels';
 import { Minimap, MinimapHandle } from './Minimap';
-import { inPlayables, PlayablesSaveData } from '../ytPlayables';
+import { GameSaveData } from '../playgama';
 
 interface HudOverlayProps {
   telemetry: HudTelemetry;
   inputState: InputState;
-  saveData: PlayablesSaveData;
+  saveData: GameSaveData;
   lastRaceCoins: number;
   lastRaceScore: number;
   rewardAdClaimed: boolean;
   rewardAdLoading: boolean;
+  rewardedAdsSupported: boolean;
+  touchControlsEnabled: boolean;
   trackOutline: {
     points: Array<{ x: number; z: number }>;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -42,6 +44,7 @@ interface HudOverlayProps {
   onNextLevel: () => void;
   onReturnToMenu: () => void;
   onTogglePause: () => void;
+  onToggleTouchMode: () => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
   onWatchRewardedAd: () => void;
@@ -83,6 +86,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   lastRaceScore,
   rewardAdClaimed,
   rewardAdLoading,
+  rewardedAdsSupported,
+  touchControlsEnabled,
   trackOutline,
   minimapRef,
   onSelectLevel,
@@ -91,6 +96,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onNextLevel,
   onReturnToMenu,
   onTogglePause,
+  onToggleTouchMode,
   onToggleCamera,
   onToggleMute,
   onWatchRewardedAd,
@@ -98,31 +104,104 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 }) => {
   const isPlaying = telemetry.phase === 'racing' || telemetry.phase === 'countdown';
 
+  const oneHanded = touchControlsEnabled && saveData.oneHanded;
+  const thumbPointer = React.useRef<number | null>(null);
+  const [showDrivingTip, setShowDrivingTip] = React.useState(true);
+  React.useEffect(() => {
+    if (!isPlaying) thumbPointer.current = null;
+    if (!isPlaying || !showDrivingTip) return;
+    const timer = window.setTimeout(() => setShowDrivingTip(false), 8500);
+    return () => window.clearTimeout(timer);
+  }, [isPlaying, showDrivingTip]);
+
+  function applyThumb(event: React.PointerEvent<HTMLButtonElement>): void {
+    if (thumbPointer.current !== event.pointerId) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    const brake = y > 0.72;
+    onInputChange({ steerLeft: x < 0.38, steerRight: x > 0.62, accelerate: !brake, brake, nitro: y < 0.28 });
+  }
+
+  function releaseThumb(event: React.PointerEvent<HTMLButtonElement>): void {
+    if (thumbPointer.current !== event.pointerId) return;
+    thumbPointer.current = null;
+    onInputChange({ steerLeft: false, steerRight: false, accelerate: false, brake: false, nitro: false });
+  }
+
   const holdHandlers = (field: keyof InputState) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
       onInputChange({ [field]: true });
     },
     onPointerUp: (e: React.PointerEvent) => {
       e.preventDefault();
       onInputChange({ [field]: false });
     },
-    onPointerLeave: () => onInputChange({ [field]: false }),
+    onLostPointerCapture: () => onInputChange({ [field]: false }),
     onPointerCancel: () => onInputChange({ [field]: false }),
   });
 
+  const utilityButtons = (
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        onClick={onToggleCamera}
+        className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        title={touchControlsEnabled ? 'Toggle Chase / Cockpit View' : 'Toggle Chase / Cockpit View (C)'}
+      >
+        <Camera className="w-3.5 h-3.5 text-sky-400" />
+        <span>
+          {telemetry.cameraMode === 'chase' ? 'Chase' : 'Cockpit'}
+          {!touchControlsEnabled && ' [C]'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onToggleMute}
+        className="flex items-center justify-center p-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-white transition-colors cursor-pointer"
+        aria-label={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
+        title={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
+      >
+        {telemetry.audioMuted ? (
+          <VolumeX className="w-4 h-4 text-rose-400" />
+        ) : (
+          <Volume2 className="w-4 h-4 text-emerald-400" />
+        )}
+      </button>
+
+      {telemetry.phase !== 'menu' && telemetry.phase !== 'finished' && (
+        <button
+          type="button"
+          onClick={onTogglePause}
+          className="flex items-center justify-center p-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-white transition-colors cursor-pointer"
+          aria-label={telemetry.phase === 'paused' ? 'Resume Race' : 'Pause Race'}
+          title={touchControlsEnabled ? 'Pause / Resume' : 'Pause / Resume (P)'}
+        >
+          {telemetry.phase === 'paused' ? (
+            <Play className="w-4 h-4 text-amber-400" />
+          ) : (
+            <Pause className="w-4 h-4 text-white" />
+          )}
+        </button>
+      )}
+    </div>
+  );
+
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-5">
+    <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between game-hud">
       {/* Nitro Speed-Lines Overlay */}
       {telemetry.isBoosting && telemetry.phase === 'racing' && (
         <div className="pointer-events-none fixed inset-0 z-0 nitro-speed-lines opacity-90" />
       )}
 
       {/* Top Row: Left Race Standings/Lap/Timer & Right Circuit Minimap + Utility Buttons */}
-      <div className="relative z-10 flex items-start justify-between gap-4">
+      {telemetry.phase !== 'menu' && (
+      <div className="race-header relative z-10 flex min-w-0 items-start justify-between gap-2 sm:gap-4">
         {/* Top-Left: Position, Lap, & Lap Timers */}
-        {telemetry.phase !== 'menu' ? (
-          <div className="flex flex-col gap-2">
+          <div className="race-stats flex min-w-0 flex-col gap-2">
             <div className="flex items-stretch gap-3">
               <div className="bg-slate-950/85 border border-white/15 rounded-xl px-4 py-2.5 shadow-lg flex items-baseline gap-1.5">
                 <span className="font-display text-4xl font-bold italic text-sky-400 leading-none font-mono-hud">
@@ -166,72 +245,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               )}
             </div>
           </div>
-        ) : (
-          <div className="bg-slate-950/80 border border-white/15 rounded-xl px-4 py-2.5 shadow-lg">
-            <h1 className="font-display text-xl font-bold tracking-wide text-white">
-              Apex Horizon
-            </h1>
-            <p className="text-xs text-slate-300">
-              Level {telemetry.levelId} · {telemetry.levelName}
-            </p>
-          </div>
-        )}
+
 
         {/* Top-Right: Live Circuit Minimap + Camera [C], (Browser Audio), & Pause stacked neatly below */}
-        <div className="pointer-events-auto flex flex-col items-end gap-2">
+        <div className="race-tools pointer-events-auto flex flex-col items-end gap-2">
           <Minimap
             ref={minimapRef}
             trackOutline={trackOutline}
             trackLengthKm={telemetry.trackLengthKm}
           />
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleCamera}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Toggle Chase / Cockpit View (C)"
-            >
-              <Camera className="w-3.5 h-3.5 text-sky-400" />
-              <span>
-                {telemetry.cameraMode === 'chase' ? 'Chase' : 'Cockpit'} [C]
-              </span>
-            </button>
-
-            {!inPlayables && (
-              <button
-                type="button"
-                onClick={onToggleMute}
-                className="flex items-center justify-center p-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-white transition-colors cursor-pointer"
-                aria-label={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
-                title={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
-              >
-                {telemetry.audioMuted ? (
-                  <VolumeX className="w-4 h-4 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-4 h-4 text-emerald-400" />
-                )}
-              </button>
-            )}
-
-            {telemetry.phase !== 'menu' && telemetry.phase !== 'finished' && (
-              <button
-                type="button"
-                onClick={onTogglePause}
-                className="flex items-center justify-center p-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-white transition-colors cursor-pointer"
-                aria-label={telemetry.phase === 'paused' ? 'Resume Race' : 'Pause Race'}
-                title="Pause / Resume (P)"
-              >
-                {telemetry.phase === 'paused' ? (
-                  <Play className="w-4 h-4 text-amber-400" />
-                ) : (
-                  <Pause className="w-4 h-4 text-white" />
-                )}
-              </button>
-            )}
-          </div>
+          {utilityButtons}
         </div>
       </div>
+      )}
 
       {/* Center Dynamic Alerts */}
       <div className="pointer-events-none fixed inset-x-0 top-24 z-10 flex flex-col items-center gap-2">
@@ -285,12 +312,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Menu Overlay: 3-Level Track Progression Selector */}
       {telemetry.phase === 'menu' && (
-        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-slate-950/40 p-4">
-          <div className="max-w-2xl w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 sm:p-7 shadow-2xl">
+        <div className="pointer-events-auto fixed inset-0 z-0 flex items-center justify-center bg-slate-950/40 menu-shell p-4">
+          <div className="game-panel max-w-2xl w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain bg-slate-950/95 border border-white/15 rounded-2xl p-4 sm:p-7 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <h1 className="text-xs font-semibold tracking-wider text-sky-400">Velocity Drift Pro</h1>
+              {utilityButtons}
+            </div>
             <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
               <div>
                 <p className="text-xs font-semibold tracking-wider text-sky-400 mb-1">
-                  World-Space Grand Prix · 3-Lap Championship
+                  3-Lap Championship
                 </p>
                 <h2 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">
                   Select Circuit
@@ -311,6 +342,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onStartRace}
+              className="mb-4 w-full py-3.5 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
+            >
+              Start Level {telemetry.levelId}: {telemetry.levelName}
+            </button>
 
             {/* 3 Selectable Track Level Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
@@ -387,37 +426,59 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-slate-300 bg-slate-900/80 border border-white/10 rounded-xl p-3.5 mb-5">
               <div>
                 <span className="text-slate-400 block mb-0.5">Steer</span>
-                <span className="font-semibold text-white">A / D or Arrows</span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Slide left or right' : touchControlsEnabled ? 'Left / right buttons' : 'A / D or arrows'}
+                </span>
               </div>
               <div>
-                <span className="text-slate-400 block mb-0.5">Gas / Brake</span>
-                <span className="font-semibold text-white">W / S or Up / Down</span>
+                <span className="text-slate-400 block mb-0.5">
+                  {touchControlsEnabled ? 'Accelerate / brake' : 'Gas / brake'}
+                </span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Hold to drive, slide down to brake' : touchControlsEnabled ? 'Hold the pedals' : 'W / S or up / down'}
+                </span>
               </div>
               <div>
                 <span className="text-slate-400 block mb-0.5">Drift</span>
-                <span className="font-semibold text-white">Steer + Tap Brake</span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Slide down and steer' : touchControlsEnabled ? 'Steer + hold brake' : 'Steer + tap brake'}
+                </span>
               </div>
               <div>
-                <span className="text-slate-400 block mb-0.5">Nitro / Cam</span>
-                <span className="font-semibold text-white">Spacebar / C</span>
+                <span className="text-slate-400 block mb-0.5">
+                  {touchControlsEnabled ? 'Nitro' : 'Nitro / camera'}
+                </span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Slide up' : touchControlsEnabled ? 'Hold Nitro' : 'Spacebar / C'}
+                </span>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onStartRace}
-              className="w-full py-3.5 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
-            >
-              Start Level {telemetry.levelId}: {telemetry.levelName}
-            </button>
+            {touchControlsEnabled && (
+              <button type="button" onClick={onToggleTouchMode}
+                className="mb-3 rounded-lg border border-white/20 px-3 py-2 text-xs text-slate-200">
+                Controls · {oneHanded ? 'One thumb' : 'Separate buttons'}
+              </button>
+            )}
+            <details className="mb-3 text-xs text-slate-300">
+              <summary className="cursor-pointer">Credits and licences</summary>
+              <p className="mt-2">Cipher by Kevin MacLeod (incompetech.com), Creative Commons Attribution 4.0 (creativecommons.org/licenses/by/4.0/).</p>
+              <p>Engine by domasx2, tire by Tom Haigh (audible-edge), loop edited by qubodup (CC BY 3.0), and effects by Kenney. See the bundled audio credits for sources.</p>
+              <p className="mt-1">Uses Playgama Bridge 2.5.2 under LGPL-3.0-or-later.</p>
+              <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-NOTICE.txt'}
+                className="underline">Bridge licence and replacement instructions</a>
+              <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-2.5.2-source.zip'}
+                className="ml-2 underline">Bridge source ZIP</a>
+            </details>
+
           </div>
         </div>
       )}
 
       {/* Pause Overlay */}
       {telemetry.phase === 'paused' && (
-        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-slate-950/65 p-4">
-          <div className="max-w-sm w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 shadow-2xl text-center">
+        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-slate-950/65 p-3">
+          <div className="game-panel max-h-full overflow-y-auto max-w-sm w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 shadow-2xl text-center">
             <h2 className="font-display text-3xl font-bold text-white mb-2">Race Paused</h2>
             <p className="text-xs text-slate-400 mb-6">
               Level {telemetry.levelId}: {telemetry.levelName} · Lap {telemetry.lap} / {telemetry.totalLaps}
@@ -453,8 +514,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Finish Podium Overlay */}
       {telemetry.phase === 'finished' && (
-        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-slate-950/70 p-4">
-          <div className="max-w-md w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 shadow-2xl">
+        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-slate-950/70 p-3">
+          <div className="game-panel max-h-full overflow-y-auto max-w-md w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 shadow-2xl">
             <div className="flex items-center gap-2 text-amber-400 text-xs font-semibold mb-1">
               <Flag className="w-4 h-4" />
               <span>Level {telemetry.levelId} · {telemetry.levelName}</span>
@@ -511,7 +572,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
             <div className="flex flex-col gap-2.5">
               {/* Optional Rewarded Ad Button: 2x Coins */}
-              {lastRaceCoins > 0 && (
+              {rewardedAdsSupported && lastRaceCoins > 0 && (
                 <button
                   type="button"
                   disabled={rewardAdClaimed || rewardAdLoading}
@@ -530,7 +591,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       ? `2x Coins Claimed (+${lastRaceCoins} Bonus)`
                       : rewardAdLoading
                       ? 'Loading Ad...'
-                      : `2x Coins (Watch Ad)`}
+                      : `Watch an ad to double coins (+${lastRaceCoins})`}
                   </span>
                 </button>
               )}
@@ -576,9 +637,33 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Bottom Controls & Speedometer Row */}
       {isPlaying && (
-        <div className="relative z-10 flex items-end justify-between gap-4">
+        <div className="race-controls relative z-10 grid items-end gap-2">
+          {showDrivingTip && (
+            <p className="pointer-events-none absolute bottom-full left-1/2 mb-3 w-max max-w-full -translate-x-1/2 rounded-lg bg-slate-950/90 px-3 py-2 text-center text-xs text-white">
+              {oneHanded ? 'Hold to drive · Slide left/right to steer, down to drift, up to boost'
+                : touchControlsEnabled ? 'Hold Accelerate · Steer and brake to drift'
+                : 'Hold W to drive · Steer with A/D and tap S to drift'}
+            </p>
+          )}
+          {oneHanded && (
+            <button type="button" aria-label="One-thumb driving pad"
+              className="thumb-pad pointer-events-auto touch-none rounded-xl border border-sky-400/60 bg-slate-950/85 px-3 text-sm font-bold text-sky-200"
+              onPointerDown={(event) => {
+                if (thumbPointer.current !== null) return;
+                thumbPointer.current = event.pointerId;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                applyThumb(event);
+              }}
+              onPointerMove={applyThumb} onPointerUp={releaseThumb}
+              onPointerCancel={releaseThumb} onLostPointerCapture={releaseThumb}>
+              <span className="block text-xs">Nitro ↑</span>
+              <span className="my-2 block">‹ Steer ›</span>
+              <span className="block text-xs">Brake ↓</span>
+            </button>
+          )}
           {/* Bottom-Left: Touch Steering Pads + Brake [S] Pedal */}
-          <div className="pointer-events-auto flex items-end gap-2.5">
+          {touchControlsEnabled && !oneHanded && (
+          <div className="steering-pedals pointer-events-auto flex items-end gap-[9px] sm:gap-[15px] mb-6 sm:mb-7 ml-[10px]">
             <button
               type="button"
               {...holdHandlers('steerLeft')}
@@ -587,8 +672,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   ? 'bg-sky-500 border-sky-300 text-slate-950'
                   : 'bg-slate-950/80 border-white/15 text-slate-200 hover:bg-slate-900'
               }`}
-              aria-label="Steer Left (A / Left Arrow)"
-              title="Steer Left (A / Left Arrow)"
+              aria-label="Steer Left"
             >
               <ChevronLeft className="w-6 h-6" />
             </button>
@@ -601,8 +685,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   ? 'bg-sky-500 border-sky-300 text-slate-950'
                   : 'bg-slate-950/80 border-white/15 text-slate-200 hover:bg-slate-900'
               }`}
-              aria-label="Steer Right (D / Right Arrow)"
-              title="Steer Right (D / Right Arrow)"
+              aria-label="Steer Right"
             >
               <ChevronRight className="w-6 h-6" />
             </button>
@@ -616,13 +699,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   : 'bg-slate-950/85 border-rose-500/40 text-rose-300 hover:bg-slate-900'
               }`}
             >
-              Brake [S]
+              Brake
             </button>
           </div>
+          )}
 
           {/* Bottom-Right: Speedometer + Nitro Bar + Accelerate [W] & Nitro [SPACE] */}
-          <div className="pointer-events-auto flex flex-col items-end gap-2.5">
-            <div className="bg-slate-950/85 border border-white/15 rounded-xl px-4 py-2.5 shadow-lg min-w-[230px]">
+          <div className={`race-speed pointer-events-auto flex min-w-0 flex-col items-end gap-2 ${touchControlsEnabled && !oneHanded ? 'mb-6 sm:mb-7' : ''}`}>
+            <div className="bg-slate-950/85 border border-white/15 rounded-xl px-4 py-2.5 shadow-lg w-full min-w-0 sm:w-[230px]">
               <div className="flex items-baseline justify-between gap-4">
                 <div className="flex items-baseline gap-1.5">
                   <span className="font-display text-4xl font-bold italic text-white leading-none font-mono-hud">
@@ -658,7 +742,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            {touchControlsEnabled && !oneHanded && (
+            <div className="drive-pedals flex items-center gap-1 sm:gap-2.5">
               <button
                 type="button"
                 {...holdHandlers('nitro')}
@@ -669,7 +754,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 }`}
               >
                 <Zap className="w-4 h-4" />
-                <span>Nitro [SPACE]</span>
+                <span>Nitro</span>
               </button>
 
               <button
@@ -681,9 +766,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     : 'bg-slate-950/85 border-emerald-500/45 text-emerald-300 hover:bg-slate-900'
                 }`}
               >
-                Accelerate [W]
+                Accelerate
               </button>
             </div>
+            )}
           </div>
         </div>
       )}

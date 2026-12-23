@@ -1,0 +1,37 @@
+﻿Velocity Drift Pro uses Playgama Bridge 2.5.2 by Playgama.
+The library is covered by the GNU Lesser General Public License version 3
+or any later version. This build ships its unmodified browser runtime as
+playgama-bridge.js. The game loads that separate file and uses window.bridge.
+
+In this archive, LICENSES/ contains the following files.
+- Playgama-Bridge-LGPL-3.0.txt
+- GNU-GPL-3.0.txt
+- Playgama-Bridge-2.5.2-source.zip
+
+The source archive is the upstream v2.5.2 source at commit
+c57985a70a6e774f8c3f33458f6c51f1fbe32b37. It includes the source, lockfile,
+and build configuration. The copy in this package is provided at no charge.
+Upstream release: https://github.com/Playgama/bridge/releases/tag/v2.5.2
+Upstream source: https://github.com/Playgama/bridge/tree/c57985a70a6e774f8c3f33458f6c51f1fbe32b37
+
+Build and replacement instructions
+
+1. Extract Playgama-Bridge-2.5.2-source.zip. From its root, run npm ci then
+   npm run build with Node.js 20, as in the upstream release workflow.
+   The output is dist/playgama-bridge.js. You can change the library source
+   before building.
+2. Extract the game ZIP. Replace only the top-level playgama-bridge.js with
+   your interface-compatible version. Keep index.html, the SDK config, and
+   the other game files in place. The shipped game modules and assets are
+   already in the form needed to recombine the application with the library.
+3. Serve the extracted game folder over local HTTP and open index.html in
+   a browser. For example, with Python installed, run python -m http.server
+   8080 from that folder and open http://127.0.0.1:8080/. The standalone
+   Bridge mock allows testing without a publishing account.
+
+For use of this application with Playgama Bridge, recipients may replace or
+modify the Library portions, reproduce and recombine the provided application
+files with an interface-compatible modified Library for their own use, and
+reverse engineer the combined work to debug such Library modifications.
+These permissions apply despite any contrary application terms.
+The Library and its source remain under their own LGPL terms.

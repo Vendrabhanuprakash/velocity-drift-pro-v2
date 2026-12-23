@@ -1,0 +1,30 @@
+Velocity Drift Pro audio credits
+
+Music: Cipher by Kevin MacLeod (incompetech.com). CC BY 4.0.
+Source: https://incompetech.com/music/royalty-free/index.html?Search=Search&isrc=USUAN1100844
+License: https://creativecommons.org/licenses/by/4.0/
+Change: re-encoded to a smaller MP3.
+
+Drift: Car tire squeal skid loop, recorded by Tom Haigh (audible-edge) and edited into a loop by qubodup. CC BY 3.0.
+Source: https://lpc.opengameart.org/content/car-tire-squeal-skid-loop
+License: https://creativecommons.org/licenses/by/3.0/
+Change: converted to mono MP3 with a level adjustment.
+Original recording for the drift edit: audible-edge, Freesound sound 71739, CC0 1.0.
+https://freesound.org/people/audible-edge/sounds/71739/
+
+Engine: Racing car engine sound loops, loop_2.wav by domasx2. CC0 1.0.
+Source: https://lpc.opengameart.org/content/racing-car-engine-sound-loops
+License: https://creativecommons.org/publicdomain/zero/1.0/
+Change: converted to mono MP3 with a level adjustment.
+
+Collision: impactMetal_heavy_001.ogg from Impact Sounds by Kenney. CC0 1.0.
+Source: https://kenney.nl/assets/impact-sounds
+File mirror: https://cc0-sounds.exi.software/sounds/kenney_impactsounds/Audio/impactMetal_heavy_001.ogg
+License: https://creativecommons.org/publicdomain/zero/1.0/
+Change: converted to mono MP3.
+
+Countdown and interface: highUp.ogg from Digital Audio by Kenney. CC0 1.0.
+Source: https://kenney.nl/assets/digital-audio
+File mirror: https://cc0-sounds.exi.software/sounds/kenney_digitalaudio/Audio/highUp.ogg
+License: https://creativecommons.org/publicdomain/zero/1.0/
+Change: converted to mono MP3.

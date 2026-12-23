@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { gsap } from 'gsap';
 
 import {
   CameraMode,
@@ -21,6 +21,7 @@ import { RacingTrack } from './track';
 import { createSupercar, SupercarRig } from './supercar';
 import { EffectsSystem } from './particles';
 import { RacingAudioEngine } from './audio';
+import { createSkyDome } from './sky';
 
 export const RACER_CONFIGS: RacerConfig[] = [
   {
@@ -165,6 +166,7 @@ export class RacingEngine {
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
   private sunTarget: THREE.Object3D;
+  private environmentMap: THREE.Texture | null = null;
   private textures: ProceduralTextures;
   private track: RacingTrack;
   private effects: EffectsSystem;
@@ -179,6 +181,9 @@ export class RacingEngine {
   private firstFrameNotified = false;
   private cameraMode: CameraMode = 'chase';
   private audioMuted = false;
+  private userAudioMuted = false;
+  private systemAudioMuted = false;
+  private maxPixelRatio = 2;
 
   private countdownTimer = 3.0;
   private lastCountdownBeep = 4;
@@ -195,8 +200,13 @@ export class RacingEngine {
   private cameraPos = new THREE.Vector3();
   private cameraLookAt = new THREE.Vector3();
   private cameraShake = 0;
+  private nitroShake = 0;
+  private isNitroShakeActive = false;
+  private fovTween: gsap.core.Tween | null = null;
+  private nitroShakeTween: gsap.core.Tween | null = null;
   private menuOrbitAngle = 0;
   private currentFov = 64;
+  private requestedFov = 64;
 
   private frameId = 0;
   private disposed = false;
@@ -207,6 +217,8 @@ export class RacingEngine {
   private onMinimapUpdate: (points: MinimapRacerPoint[]) => void;
   private onTagsUpdate: (tags: ScreenTagProjection[]) => void;
   private onFirstFrame?: () => void;
+  private onRaceFrame?: (timestamp: number, active: boolean) => void;
+  private lastBumpSoundMs = -Infinity;
 
   constructor(
     container: HTMLElement,
@@ -215,7 +227,9 @@ export class RacingEngine {
       onMinimap: (pts: MinimapRacerPoint[]) => void;
       onTags: (tags: ScreenTagProjection[]) => void;
       onFirstFrame?: () => void;
+      onRaceFrame?: (timestamp: number, active: boolean) => void;
       initialMuted?: boolean;
+      maxPixelRatio?: number;
     }
   ) {
     this.container = container;
@@ -223,7 +237,10 @@ export class RacingEngine {
     this.onMinimapUpdate = callbacks.onMinimap;
     this.onTagsUpdate = callbacks.onTags;
     this.onFirstFrame = callbacks.onFirstFrame;
+    this.onRaceFrame = callbacks.onRaceFrame;
+    this.maxPixelRatio = callbacks.maxPixelRatio ?? 2;
     if (callbacks.initialMuted !== undefined) {
+      this.systemAudioMuted = callbacks.initialMuted;
       this.audioMuted = callbacks.initialMuted;
       this.audio.setMuted(this.audioMuted);
     }
@@ -238,10 +255,12 @@ export class RacingEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.maxPixelRatio)
+    );
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -258,10 +277,7 @@ export class RacingEngine {
 
     this.camera = new THREE.PerspectiveCamera(64, width / height, 0.15, 1800);
 
-    // Studio & Daylight PBR Environment Reflections (on all devices)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.updateEnvironment(initialLvl.skyHex);
 
     // Balanced Daylight / Sunset Sun + Cool Sky Hemisphere Fill
     this.hemiLight = new THREE.HemisphereLight(
@@ -272,16 +288,17 @@ export class RacingEngine {
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(initialLvl.sunColorHex, initialLvl.sunIntensity);
-    this.sunLight.position.set(60, 85, 45);
+    this.sunLight.position.set(60, 50, 45);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 260;
-    const d = 55;
+    this.sunLight.shadow.camera.far = 180;
+    const d = 30;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.03;
 
@@ -315,7 +332,9 @@ export class RacingEngine {
     if (!this.isSoftwareGl) {
       const composer = new EffectComposer(this.renderer);
       composer.setSize(width, height);
-      composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      composer.setPixelRatio(
+        Math.min(window.devicePixelRatio || 1, this.maxPixelRatio)
+      );
       composer.addPass(new RenderPass(this.scene, this.camera));
 
       // Only emissive taillights, chevron signs, and nitro flames exceed threshold 0.92
@@ -339,6 +358,28 @@ export class RacingEngine {
     this.emitHudSnapshot();
     this.lastTimestamp = performance.now();
     this.tick(this.lastTimestamp);
+  }
+
+  private updateEnvironment(skyColor: number): void {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const environmentScene = new THREE.Scene();
+    const skyDome = createSkyDome(skyColor);
+    environmentScene.add(skyDome);
+
+    try {
+      const nextEnvironment = pmrem.fromScene(environmentScene, 0.04).texture;
+      this.scene.environment = nextEnvironment;
+      this.environmentMap?.dispose();
+      this.environmentMap = nextEnvironment;
+    } finally {
+      pmrem.dispose();
+      skyDome.geometry.dispose();
+      if (Array.isArray(skyDome.material)) {
+        for (const material of skyDome.material) material.dispose();
+      } else {
+        skyDome.material.dispose();
+      }
+    }
   }
 
   private createInitialRacerState(config: RacerConfig, rig: SupercarRig): RacerState {
@@ -470,6 +511,7 @@ export class RacingEngine {
 
     this.scene.background = new THREE.Color(lvl.skyHex);
     this.scene.fog = new THREE.FogExp2(lvl.fogHex, lvl.fogDensity);
+    this.updateEnvironment(lvl.skyHex);
     this.hemiLight.color.setHex(lvl.hemiSkyHex);
     this.hemiLight.groundColor.setHex(lvl.hemiGroundHex);
     this.hemiLight.intensity = lvl.hemiIntensity;
@@ -504,6 +546,7 @@ export class RacingEngine {
   }
 
   public togglePause(): void {
+    if (this.systemPaused) return;
     if (this.phase === 'racing') {
       this.phase = 'paused';
       this.audio.updateTelemetry(0, 0, false, false, false, false);
@@ -525,16 +568,18 @@ export class RacingEngine {
     this.emitHudSnapshot();
   }
 
-  public toggleAudioMute(): void {
-    this.audio.unlock();
-    this.audioMuted = !this.audioMuted;
+  public setUserMuted(muted: boolean, fromGesture = false): void {
+    if (fromGesture && !muted) this.audio.unlock();
+    this.userAudioMuted = muted;
+    this.audioMuted = this.userAudioMuted || this.systemAudioMuted;
     this.audio.setMuted(this.audioMuted);
     this.emitHudSnapshot();
   }
 
   public setSystemMuted(muted: boolean): void {
-    this.audioMuted = muted;
-    this.audio.setMuted(muted);
+    this.systemAudioMuted = muted;
+    this.audioMuted = this.systemAudioMuted || this.userAudioMuted;
+    this.audio.setMuted(this.audioMuted);
     this.emitHudSnapshot();
   }
 
@@ -569,6 +614,7 @@ export class RacingEngine {
   }
 
   public setInput(partial: Partial<InputState>): void {
+    if (this.systemPaused || this.phase === 'paused') return;
     Object.assign(this.input, partial);
     if (partial.accelerate || partial.nitro || partial.brake || partial.steerLeft || partial.steerRight) {
       this.audio.unlock();
@@ -581,8 +627,13 @@ export class RacingEngine {
     const height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    const pixelRatio = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
     if (this.composer) {
+      this.composer.setPixelRatio(pixelRatio);
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
@@ -618,6 +669,7 @@ export class RacingEngine {
   private tick = (now: number): void => {
     if (this.disposed) return;
 
+    this.onRaceFrame?.(now, this.phase === 'racing' && !this.systemPaused && !document.hidden);
     const rawDt = (now - this.lastTimestamp) / 1000;
     this.lastTimestamp = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
@@ -656,7 +708,7 @@ export class RacingEngine {
       this.camera.lookAt(player.x, player.y + 0.85, player.z);
       this.camera.fov = 56;
       this.camera.updateProjectionMatrix();
-      this.sunLight.position.set(player.x + 60, player.y + 85, player.z + 45);
+      this.sunLight.position.set(player.x + 60, player.y + 50, player.z + 45);
       this.sunTarget.position.set(player.x, player.y, player.z);
       this.audio.updateTelemetry(0, 0, false, false, false, false);
       return;
@@ -1054,6 +1106,10 @@ export class RacingEngine {
           b.speed *= 0.96;
           if (a.config.isPlayer || b.config.isPlayer) {
             this.cameraShake = Math.max(this.cameraShake, 0.28);
+            if (this.raceElapsedMs - this.lastBumpSoundMs >= 250 || this.raceElapsedMs < this.lastBumpSoundMs) {
+              this.lastBumpSoundMs = this.raceElapsedMs;
+              this.audio.playImpact();
+            }
             this.effects.spawnCrashSparks((a.x + b.x) * 0.5, a.y + 0.3, (a.z + b.z) * 0.5, 8);
           }
         }
@@ -1159,15 +1215,40 @@ export class RacingEngine {
       this.cameraMode === 'cockpit'
         ? 70 + (player.isBoosting ? 12 : speedRatio * 5)
         : 62 + (player.isBoosting ? 16 : speedRatio * 10);
-    this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, 7, dt);
+    if (Math.abs(targetFov - this.requestedFov) >= 0.5) {
+      this.requestedFov = targetFov;
+      this.fovTween?.kill();
+      this.fovTween = gsap.to(this, {
+        currentFov: targetFov,
+        duration: 0.35,
+        ease: 'power2.out',
+        overwrite: true,
+      });
+    }
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
+
+    if (player.isBoosting !== this.isNitroShakeActive) {
+      this.isNitroShakeActive = player.isBoosting;
+      this.nitroShakeTween?.kill();
+      this.nitroShakeTween = gsap.to(this, {
+        nitroShake: player.isBoosting ? 0.035 : 0,
+        duration: 0.16,
+        ease: 'sine.out',
+        overwrite: true,
+      });
+    }
 
     // Off-track bumpy camera shake + crash impact shake
     const offTrackShake = player.isOffTrack && player.speed > 8 ? 0.08 * Math.min(1, player.speed / 35) : 0;
     const totalShake = this.cameraShake * 0.35 + offTrackShake;
-    const shakeX = totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0;
-    const shakeY = totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0;
+    const shakeTime = performance.now() * 0.045;
+    const shakeX =
+      (totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0) +
+      Math.sin(shakeTime) * this.nitroShake;
+    const shakeY =
+      (totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0) +
+      Math.cos(shakeTime * 1.17) * this.nitroShake * 0.7;
 
     if (this.cameraMode === 'cockpit') {
       // First-Person Driver Cockpit View looking over the metallic blue hood + steering wheel
@@ -1346,6 +1427,8 @@ export class RacingEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.fovTween?.kill();
+    this.nitroShakeTween?.kill();
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
 
@@ -1357,6 +1440,7 @@ export class RacingEngine {
       r.rig.dispose();
     }
     this.composer?.dispose();
+    this.environmentMap?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

@@ -1,0 +1,17 @@
+{
+  "game": {
+    "adaptToSafeArea": true
+  },
+  "device": {
+    "useBuiltInOrientationPopup": false,
+    "supportedOrientations": ["landscape", "portrait"]
+  },
+  "advertisement": {
+    "interstitial": {
+      "placements": [{ "id": "race_finished" }]
+    },
+    "rewarded": {
+      "placements": [{ "id": "double_coins_reward" }]
+    }
+  }
+}

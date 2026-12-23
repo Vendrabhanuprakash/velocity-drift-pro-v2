@@ -3,19 +3,18 @@ import { RACER_CONFIGS, RacingEngine } from './game/engine';
 import { HudOverlay, LEVEL_UNLOCK_COST } from './components/HudOverlay';
 import { MinimapHandle } from './components/Minimap';
 import {
+  createRacePerformanceSampler,
   DEFAULT_SAVE_DATA,
-  isSystemAudioEnabled,
-  loadCloudSaveData,
-  notifyFirstFrameReady,
+  getInitialAudioEnabled,
+  isTouchDevice,
+  loadSaveData,
   notifyGameReady,
-  PlayablesSaveData,
-  requestInterstitialAdSafe,
-  requestRewardedAdSafe,
-  saveCloudData,
-  sendHighScore,
-  subscribeAudioEnabledChange,
-  subscribePauseResume,
-} from './ytPlayables';
+  GameSaveData,
+  requestInterstitialAd,
+  requestRewardedAd,
+  saveGameData,
+  sendLifecycleMessage,
+} from './playgama';
 import {
   HudTelemetry,
   InputState,
@@ -80,25 +79,28 @@ export default function App() {
     finishLine: { x: number; z: number; heading: number };
   } | null>(null);
 
-  const [saveData, setSaveData] = useState<PlayablesSaveData>(DEFAULT_SAVE_DATA);
-  const saveDataRef = useRef<PlayablesSaveData>(DEFAULT_SAVE_DATA);
+  const [saveData, setSaveData] = useState<GameSaveData>(DEFAULT_SAVE_DATA);
+  const saveDataRef = useRef<GameSaveData>(DEFAULT_SAVE_DATA);
   const [saveLoaded, setSaveLoaded] = useState(false);
   const saveLoadedRef = useRef(false);
-  const [engineReady, setEngineReady] = useState(false);
+  const [firstFrameReady, setFirstFrameReady] = useState(false);
+  const touchControlsEnabled = isTouchDevice();
+  const rewardedAdsSupported = bridge.advertisement.isRewardedSupported;
 
   const [lastRaceCoins, setLastRaceCoins] = useState(0);
   const [lastRaceScore, setLastRaceScore] = useState(0);
   const [rewardAdClaimed, setRewardAdClaimed] = useState(false);
   const [rewardAdLoading, setRewardAdLoading] = useState(false);
   const raceFinishHandledRef = useRef(false);
+  const previousPhaseRef = useRef(INITIAL_TELEMETRY.phase);
 
   const inputRef = useRef<InputState>({ ...INITIAL_INPUT });
 
-  const updateSaveData = useCallback((next: PlayablesSaveData, persist = true) => {
+  const updateSaveData = useCallback((next: GameSaveData, persist = true) => {
     saveDataRef.current = next;
     setSaveData(next);
     if (persist && saveLoadedRef.current) {
-      void saveCloudData(next);
+      void saveGameData(next);
     }
   }, []);
 
@@ -124,7 +126,7 @@ export default function App() {
       const cost = LEVEL_UNLOCK_COST[levelId];
       if (current.coins < cost) return;
 
-      const nextSave: PlayablesSaveData = {
+      const nextSave: GameSaveData = {
         ...current,
         coins: current.coins - cost,
         unlockedLevels: [...current.unlockedLevels, levelId].sort((a, b) => a - b) as LevelId[],
@@ -141,11 +143,15 @@ export default function App() {
   );
 
   const handleStartRace = useCallback(() => {
+    if (touchControlsEnabled && document.fullscreenEnabled && !document.fullscreenElement) {
+      void document.documentElement.requestFullscreen().catch(() => {});
+    }
+    applyInput(INITIAL_INPUT);
     raceFinishHandledRef.current = false;
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
     engineRef.current?.startRace();
-  }, []);
+  }, [applyInput, touchControlsEnabled]);
 
   const handleNextLevel = useCallback(() => {
     const engine = engineRef.current;
@@ -170,38 +176,36 @@ export default function App() {
   const handleWatchRewardedAd = useCallback(async () => {
     if (rewardAdClaimed || rewardAdLoading || lastRaceCoins <= 0) return;
     setRewardAdLoading(true);
-    const engine = engineRef.current;
-    engine?.audio.suspend();
     try {
-      await requestRewardedAdSafe('double_coins_reward', () => {
+      const watched = await requestRewardedAd('double_coins_reward');
+      if (watched) {
         const current = saveDataRef.current;
-        const nextSave: PlayablesSaveData = {
+        const nextSave: GameSaveData = {
           ...current,
           coins: current.coins + lastRaceCoins,
         };
         updateSaveData(nextSave, true);
         setRewardAdClaimed(true);
-      });
+      }
     } finally {
       setRewardAdLoading(false);
-      if (isSystemAudioEnabled()) {
-        engine?.audio.resume();
-      }
     }
   }, [lastRaceCoins, rewardAdClaimed, rewardAdLoading, updateSaveData]);
 
-  // Boot 3D Engine, load cloud save BEFORE any save, and subscribe to Playables Audio + Pause/Resume
+  // Load progress before exposing the menu and apply the host's initial audio state.
   useEffect(() => {
     const container = canvasMountRef.current;
     if (!container) return;
 
     let cancelled = false;
-    const initialMuted = !isSystemAudioEnabled();
+    const initialMuted = !getInitialAudioEnabled();
 
     const engine = new RacingEngine(container, {
       initialMuted,
+      onRaceFrame: createRacePerformanceSampler(),
+      maxPixelRatio: isTouchDevice() ? 1.5 : 2,
       onFirstFrame: () => {
-        notifyFirstFrameReady();
+        setFirstFrameReady(true);
       },
       onTelemetry: (t) => setTelemetry(t),
       onMinimap: (pts: MinimapRacerPoint[]) => {
@@ -228,50 +232,91 @@ export default function App() {
 
     engineRef.current = engine;
     setTrackOutline(engine.getTrackOutline());
-    setEngineReady(true);
 
-    // Load cloud save strictly before any save call is permitted
-    void loadCloudSaveData().then((loaded) => {
+    void loadSaveData().then((loaded) => {
       if (cancelled) return;
+      engine.setUserMuted(loaded.muted);
       saveDataRef.current = loaded;
       saveLoadedRef.current = true;
       setSaveData(loaded);
       setSaveLoaded(true);
     });
 
-    const unsubAudio = subscribeAudioEnabledChange((enabled) => {
-      engineRef.current?.setSystemMuted(!enabled);
-    });
-
-    const unsubPauseResume = subscribePauseResume(
-      () => {
-        engineRef.current?.pauseFromSystem();
-        if (saveLoadedRef.current) {
-          void saveCloudData(saveDataRef.current);
-        }
-      },
-      () => {
+    const onAudioStateChanged = (enabled: unknown) => {
+      if (typeof enabled === 'boolean') {
+        engineRef.current?.setSystemMuted(!enabled);
+      }
+    };
+    const pauseForInterruption = () => {
+      applyInput(INITIAL_INPUT);
+      engine.pauseFromSystem();
+    };
+    const onPauseStateChanged = (paused: unknown) => {
+      if (paused === true) {
+        pauseForInterruption();
+      } else if (paused === false && !document.hidden) {
         engineRef.current?.resumeFromSystem();
       }
-    );
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        pauseForInterruption();
+      } else if (!bridge.platform.isPaused) {
+        engineRef.current?.resumeFromSystem();
+      }
+    };
+    const onWindowBlur = () => {
+      pauseForInterruption();
+    };
+    const onWindowFocus = () => {
+      if (!document.hidden && !bridge.platform.isPaused) {
+        engineRef.current?.resumeFromSystem();
+      }
+    };
+
+    bridge.platform.on(bridge.EVENT_NAME.AUDIO_STATE_CHANGED, onAudioStateChanged);
+    bridge.platform.on(bridge.EVENT_NAME.PAUSE_STATE_CHANGED, onPauseStateChanged);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    if (bridge.platform.isPaused || document.hidden) {
+      engine.pauseFromSystem();
+    }
 
     return () => {
       cancelled = true;
-      unsubAudio();
-      unsubPauseResume();
+      bridge.platform.off(bridge.EVENT_NAME.AUDIO_STATE_CHANGED, onAudioStateChanged);
+      bridge.platform.off(bridge.EVENT_NAME.PAUSE_STATE_CHANGED, onPauseStateChanged);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [applyInput]);
 
-  // Signal gameReady() ONLY after Level Select menu is completely loaded and interactive
+  // Signal readiness only when the loaded menu is visible and interactive.
   useEffect(() => {
-    if (engineReady && saveLoaded && telemetry.phase === 'menu') {
+    if (firstFrameReady && saveLoaded && telemetry.phase === 'menu') {
       notifyGameReady();
     }
-  }, [engineReady, saveLoaded, telemetry.phase]);
+  }, [firstFrameReady, saveLoaded, telemetry.phase]);
 
-  // Handle Race Finish: reward coins, unlock next level, save cloud data, submit score, request interstitial ad
+  useEffect(() => {
+    const previousPhase = previousPhaseRef.current;
+    if (telemetry.phase === 'countdown') {
+      sendLifecycleMessage('level_started', telemetry.levelId);
+    } else if (telemetry.phase === 'paused') {
+      sendLifecycleMessage('level_paused', telemetry.levelId);
+    } else if (telemetry.phase === 'finished') {
+      sendLifecycleMessage('level_completed', telemetry.levelId);
+    } else if (telemetry.phase === 'racing' && previousPhase === 'paused') {
+      sendLifecycleMessage('level_resumed', telemetry.levelId);
+    }
+    previousPhaseRef.current = telemetry.phase;
+  }, [telemetry.phase, telemetry.levelId]);
+
+  // Award race progress and request an interstitial at the results screen.
   useEffect(() => {
     if (telemetry.phase !== 'finished') {
       if (telemetry.phase === 'racing' || telemetry.phase === 'countdown') {
@@ -299,23 +344,15 @@ export default function App() {
     }
     const unlockedLevels = Array.from(nextUnlockedSet).sort((a, b) => a - b) as LevelId[];
 
-    const nextSave: PlayablesSaveData = {
+    const nextSave: GameSaveData = {
+      ...current,
       unlockedLevels,
       coins: current.coins + earnedCoins,
       bestScore: Math.max(current.bestScore, raceScore),
     };
 
     updateSaveData(nextSave, true);
-    void sendHighScore(nextSave.bestScore);
-
-    // Interstitial ad on race podium/results screen
-    const engine = engineRef.current;
-    engine?.audio.suspend();
-    void requestInterstitialAdSafe().finally(() => {
-      if (isSystemAudioEnabled()) {
-        engine?.audio.resume();
-      }
-    });
+    requestInterstitialAd();
   }, [
     telemetry.phase,
     telemetry.position,
@@ -336,6 +373,8 @@ export default function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && e.target instanceof HTMLButtonElement &&
+        !document.querySelector('.race-controls')) return;
       const mapped = mapKeyToInput(e.code, e.key);
       if (mapped) {
         e.preventDefault();
@@ -349,12 +388,14 @@ export default function App() {
 
       if (e.code === 'KeyC' || e.key === 'c' || e.key === 'C') {
         engineRef.current?.toggleCameraMode();
-      } else if (e.code === 'KeyP' || e.code === 'Escape') {
+      } else if (e.code === 'KeyP') {
+        applyInput(INITIAL_INPUT);
         engineRef.current?.togglePause();
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && e.target instanceof HTMLButtonElement && !inputRef.current.nitro) return;
       const mapped = mapKeyToInput(e.code, e.key);
       if (mapped) {
         e.preventDefault();
@@ -364,22 +405,16 @@ export default function App() {
       }
     };
 
-    const onBlur = () => {
-      applyInput({ ...INITIAL_INPUT });
-    };
-
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
     };
   }, [applyInput]);
 
   return (
-    <main className="relative w-full h-full overflow-hidden bg-slate-950">
+    <main onContextMenu={(event) => event.preventDefault()} className="relative w-full h-full overflow-hidden bg-slate-950">
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
       {telemetry.phase !== 'menu' && (
@@ -411,27 +446,48 @@ export default function App() {
         </div>
       )}
 
-      <HudOverlay
-        telemetry={telemetry}
-        inputState={inputState}
-        saveData={saveData}
-        lastRaceCoins={lastRaceCoins}
-        lastRaceScore={lastRaceScore}
-        rewardAdClaimed={rewardAdClaimed}
-        rewardAdLoading={rewardAdLoading}
-        trackOutline={trackOutline}
-        minimapRef={minimapRef}
-        onSelectLevel={handleSelectLevel}
-        onUnlockLevelWithCoins={handleUnlockLevelWithCoins}
-        onStartRace={handleStartRace}
-        onNextLevel={handleNextLevel}
-        onReturnToMenu={handleReturnToMenu}
-        onTogglePause={() => engineRef.current?.togglePause()}
-        onToggleCamera={() => engineRef.current?.toggleCameraMode()}
-        onToggleMute={() => engineRef.current?.toggleAudioMute()}
-        onWatchRewardedAd={handleWatchRewardedAd}
-        onInputChange={applyInput}
-      />
+      {saveLoaded && firstFrameReady ? (
+        <HudOverlay
+          telemetry={telemetry}
+          inputState={inputState}
+          saveData={saveData}
+          lastRaceCoins={lastRaceCoins}
+          lastRaceScore={lastRaceScore}
+          rewardAdClaimed={rewardAdClaimed}
+          rewardAdLoading={rewardAdLoading}
+          rewardedAdsSupported={rewardedAdsSupported}
+          touchControlsEnabled={touchControlsEnabled}
+          trackOutline={trackOutline}
+          minimapRef={minimapRef}
+          onSelectLevel={handleSelectLevel}
+          onUnlockLevelWithCoins={handleUnlockLevelWithCoins}
+          onStartRace={handleStartRace}
+          onNextLevel={handleNextLevel}
+          onReturnToMenu={handleReturnToMenu}
+          onTogglePause={() => {
+            applyInput(INITIAL_INPUT);
+            engineRef.current?.togglePause();
+          }}
+          onToggleTouchMode={() => {
+            applyInput(INITIAL_INPUT);
+            const current = saveDataRef.current;
+            updateSaveData({ ...current, oneHanded: !current.oneHanded });
+          }}
+          onToggleCamera={() => engineRef.current?.toggleCameraMode()}
+          onToggleMute={() => {
+            const current = saveDataRef.current;
+            engineRef.current?.setUserMuted(!current.muted, true);
+            updateSaveData({ ...current, muted: !current.muted });
+          }}
+          onWatchRewardedAd={handleWatchRewardedAd}
+          onInputChange={applyInput}
+        />
+      ) : (
+        <div className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-slate-950 text-white">
+          <h1 className="font-display text-3xl font-bold tracking-wide">Velocity Drift Pro</h1>
+          <p className="text-sm text-slate-300">Preparing your circuits...</p>
+        </div>
+      )}
     </main>
   );
 }

@@ -31,15 +31,15 @@ export function createSupercar(
 
   const disposables: Array<{ dispose: () => void }> = [];
 
-  // Crisp, non-washed metallic car paint (roughness: 0.25, metalness: 0.7)
+  // Crisp, non-washed metallic car paint (high-end automotive finish)
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(config.colorHex),
-    metalness: 0.7,
-    roughness: 0.25,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.12,
-    reflectivity: 0.85,
-    envMapIntensity: 0.82,
+    metalness: 0.88,
+    roughness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    reflectivity: 0.95,
+    envMapIntensity: 1.1,
   });
 
   // Matte black aero diffuser / intake recess material
@@ -71,30 +71,30 @@ export function createSupercar(
     envMapIntensity: 0.55,
   });
 
-  // Dark tinted smoked glass cockpit canopy
+  // Deep tinted luxury smoked glass cockpit canopy
   const canopyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x04070d,
-    metalness: 0.22,
-    roughness: 0.08,
+    color: 0x020408,
+    metalness: 0.9,
+    roughness: 0.02,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
+    clearcoatRoughness: 0.01,
     transparent: true,
-    opacity: isSoftwareGl ? 0.82 : 0.9,
-    envMapIntensity: 0.9,
+    opacity: isSoftwareGl ? 0.85 : 0.92,
+    envMapIntensity: 1.2,
   });
 
   // Crisp LED headlights & recessed red LED taillights (only these exceed bloom threshold!)
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xe0f2fe,
     emissive: 0xbae6fd,
-    emissiveIntensity: 3.1,
+    emissiveIntensity: 4.5,
     roughness: 0.1,
   });
 
   const taillightMat = new THREE.MeshStandardMaterial({
     color: 0xff1128,
     emissive: 0xff0a1e,
-    emissiveIntensity: 3.4,
+    emissiveIntensity: 3.4, // Base intensity, engine.ts boosts to 5.5 on braking
     roughness: 0.12,
   });
 
@@ -105,6 +105,19 @@ export function createSupercar(
     envMapIntensity: 1.1,
   });
 
+  // Subtle volumetric-style headlight cones
+  const lightConeGeo = new THREE.ConeGeometry(0.35, 4.2, 16, 1, true);
+  lightConeGeo.rotateX(-Math.PI / 2);
+  lightConeGeo.translate(0, 0, 2.1);
+  const lightConeMat = new THREE.MeshBasicMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.15,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+
   disposables.push(
     paintMat,
     matteBlackMat,
@@ -113,7 +126,9 @@ export function createSupercar(
     canopyMat,
     headlightMat,
     taillightMat,
-    chromeExhaustMat
+    chromeExhaustMat,
+    lightConeGeo,
+    lightConeMat
   );
 
   // 1. Sculpted Aerodynamic Wedge Chassis (ExtrudeGeometry along X, nose at +Z)
@@ -307,6 +322,15 @@ export function createSupercar(
   rightHL.position.set(-0.62, 0.49, 2.16);
   rightHL.rotation.y = -0.28;
 
+  // Dynamic Volumetric-style Headlight Cones
+  const leftCone = new THREE.Mesh(lightConeGeo, lightConeMat);
+  leftCone.position.set(0.62, 0.49, 2.16);
+  leftCone.rotation.y = 0.28;
+  const rightCone = new THREE.Mesh(lightConeGeo, lightConeMat);
+  rightCone.position.set(-0.62, 0.49, 2.16);
+  rightCone.rotation.y = -0.28;
+  bodyGroup.add(leftHL, rightHL, leftCone, rightCone);
+
   // Recessed razor-thin glowing red LED bar + twin outer tail blades
   const tlBarGeo = new THREE.BoxGeometry(1.48, 0.045, 0.06);
   const tlBar = new THREE.Mesh(tlBarGeo, taillightMat);
@@ -317,7 +341,7 @@ export function createSupercar(
   leftTL.position.set(0.66, 0.65, -2.23);
   const rightTL = new THREE.Mesh(tlBladeGeo, taillightMat);
   rightTL.position.set(-0.66, 0.65, -2.23);
-  bodyGroup.add(leftHL, rightHL, tlBar, leftTL, rightTL);
+  bodyGroup.add(tlBar, leftTL, rightTL);
   disposables.push(rearHousingGeo, hlGeo, tlBarGeo, tlBladeGeo);
 
   // 10. Quad Chrome Exhaust Tips (Chrome outer sleeve + dark inner bore) + Nitro Flame Cones

@@ -1,228 +1,131 @@
+﻿const AUDIO_FILES = {
+  music: 'music',
+  engine: 'engine',
+  drift: 'drift',
+  impact: 'impact',
+  beep: 'beep',
+} as const;
+
+type Sound = keyof typeof AUDIO_FILES;
+type Loop = { source: AudioBufferSourceNode; gain: GainNode };
+
 export class RacingAudioEngine {
-  private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private engineOsc1: OscillatorNode | null = null;
-  private engineOsc2: OscillatorNode | null = null;
-  private engineGain: GainNode | null = null;
-  private driftFilter: BiquadFilterNode | null = null;
-  private driftGain: GainNode | null = null;
-  private nitroGain: GainNode | null = null;
-  private gravelGain: GainNode | null = null;
-  private initialized = false;
+  private context: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private buffers = new Map<Sound, AudioBuffer>();
+  private loops = new Map<Sound, Loop>();
   private muted = false;
+  private suspended = false;
+  private racing = false;
 
   public unlock(): void {
-    if (this.initialized) {
-      if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+    if (!this.context) {
+      const Audio = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Audio) return;
+      const context = new Audio();
+      const master = context.createGain();
+      master.connect(context.destination);
+      this.context = context;
+      this.master = master;
+      this.updateMaster();
+      for (const [sound, filename] of Object.entries(AUDIO_FILES)) {
+        void this.load(context, sound as Sound, filename).catch(() => {
+          if (this.context === context) console.error('Could not load racing audio:', filename);
+        });
       }
-      return;
     }
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-
-      const ctx = new AudioCtx();
-      this.ctx = ctx;
-
-      const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.42;
-      master.connect(ctx.destination);
-      this.masterGain = master;
-
-      // Dual-oscillator V12 Supercar Engine Synth
-      const engFilter = ctx.createBiquadFilter();
-      engFilter.type = 'lowpass';
-      engFilter.frequency.value = 420;
-      engFilter.Q.value = 2.2;
-
-      const engGain = ctx.createGain();
-      engGain.gain.value = 0.08;
-
-      const osc1 = ctx.createOscillator();
-      osc1.type = 'sawtooth';
-      osc1.frequency.value = 68;
-
-      const osc2 = ctx.createOscillator();
-      osc2.type = 'triangle';
-      osc2.frequency.value = 136;
-
-      osc1.connect(engFilter);
-      osc2.connect(engFilter);
-      engFilter.connect(engGain);
-      engGain.connect(master);
-
-      osc1.start();
-      osc2.start();
-
-      this.engineOsc1 = osc1;
-      this.engineOsc2 = osc2;
-      this.engineGain = engGain;
-
-      // White-noise buffer for Tire Screech, Nitro Jet, & Off-track Gravel
-      const bufSize = ctx.sampleRate * 2;
-      const noiseBuf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-      const data = noiseBuf.getChannelData(0);
-      for (let i = 0; i < bufSize; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-
-      // Drift tire screech (bandpass filtered noise)
-      const driftSrc = ctx.createBufferSource();
-      driftSrc.buffer = noiseBuf;
-      driftSrc.loop = true;
-      const driftFilt = ctx.createBiquadFilter();
-      driftFilt.type = 'bandpass';
-      driftFilt.frequency.value = 1350;
-      driftFilt.Q.value = 5.5;
-      const driftG = ctx.createGain();
-      driftG.gain.value = 0;
-      driftSrc.connect(driftFilt);
-      driftFilt.connect(driftG);
-      driftG.connect(master);
-      driftSrc.start();
-      this.driftFilter = driftFilt;
-      this.driftGain = driftG;
-
-      // Nitro whoosh (highpass filtered noise)
-      const nitroSrc = ctx.createBufferSource();
-      nitroSrc.buffer = noiseBuf;
-      nitroSrc.loop = true;
-      const nitroFilt = ctx.createBiquadFilter();
-      nitroFilt.type = 'bandpass';
-      nitroFilt.frequency.value = 680;
-      nitroFilt.Q.value = 1.4;
-      const nitroG = ctx.createGain();
-      nitroG.gain.value = 0;
-      nitroSrc.connect(nitroFilt);
-      nitroFilt.connect(nitroG);
-      nitroG.connect(master);
-      nitroSrc.start();
-      this.nitroGain = nitroG;
-
-      // Off-track gravel rumble
-      const gravSrc = ctx.createBufferSource();
-      gravSrc.buffer = noiseBuf;
-      gravSrc.loop = true;
-      const gravFilt = ctx.createBiquadFilter();
-      gravFilt.type = 'lowpass';
-      gravFilt.frequency.value = 260;
-      const gravG = ctx.createGain();
-      gravG.gain.value = 0;
-      gravSrc.connect(gravFilt);
-      gravFilt.connect(gravG);
-      gravG.connect(master);
-      gravSrc.start();
-      this.gravelGain = gravG;
-
-      this.initialized = true;
-    } catch {
-      // AudioContext unavailable; gracefully no-op
+    if (!this.suspended && this.context.state !== 'running') {
+      void this.context.resume().catch(() => {});
     }
   }
 
-  public setMuted(mute: boolean): void {
-    this.muted = mute;
-    if (this.masterGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(mute ? 0 : 0.42, now);
+  private async load(context: AudioContext, sound: Sound, filename: string): Promise<void> {
+    const response = await fetch(import.meta.env.BASE_URL + 'audio/' + filename + '.mp3');
+    if (!response.ok) throw new Error('Audio request failed');
+    const buffer = await context.decodeAudioData(await response.arrayBuffer());
+    if (this.context !== context || !this.master) return;
+    this.buffers.set(sound, buffer);
+    if (sound === 'impact' || sound === 'beep') return;
+
+    const source = context.createBufferSource();
+    const gain = context.createGain();
+    source.buffer = buffer;
+    source.loop = true;
+    gain.gain.value = sound === 'music' && this.racing ? 0.32 : 0;
+    source.connect(gain).connect(this.master);
+    source.start();
+    this.loops.set(sound, { source, gain });
+  }
+
+  private updateMaster(): void {
+    if (this.master && this.context) {
+      this.master.gain.setValueAtTime(this.muted || this.suspended ? 0 : 0.65, this.context.currentTime);
     }
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = muted;
+    this.updateMaster();
   }
 
   public suspend(): void {
-    if (!this.ctx) return;
-    if (this.masterGain) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(0, now);
-    }
-    if (this.ctx.state === 'running') {
-      void this.ctx.suspend();
-    }
+    this.suspended = true;
+    this.updateMaster();
+    if (this.context?.state === 'running') void this.context.suspend().catch(() => {});
   }
 
   public resume(): void {
-    if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
-    if (this.masterGain) {
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(this.muted ? 0 : 0.42, now);
-    }
+    this.suspended = false;
+    this.updateMaster();
+    if (this.context?.state === 'suspended') void this.context.resume().catch(() => {});
   }
 
   public updateTelemetry(
-    speedRatio: number,
-    rpmRatio: number,
-    isDrifting: boolean,
-    isBoosting: boolean,
-    isOffTrack: boolean,
-    isPlaying: boolean
+    speed: number,
+    rpm: number,
+    drifting: boolean,
+    boosting: boolean,
+    offTrack: boolean,
+    racing: boolean,
   ): void {
-    if (!this.initialized || !this.ctx) return;
-    const now = this.ctx.currentTime;
+    this.racing = racing;
+    if (!this.context) return;
+    const now = this.context.currentTime;
+    const engine = this.loops.get('engine');
+    engine?.source.playbackRate.setTargetAtTime(0.75 + rpm * 0.85 + (boosting ? 0.2 : 0), now, 0.055);
+    engine?.gain.gain.setTargetAtTime(racing ? 0.25 + 0.3 * speed : 0, now, 0.045);
+    const drift = this.loops.get('drift');
+    drift?.source.playbackRate.setTargetAtTime(offTrack ? 0.66 : 0.95 + speed * 0.18, now, 0.05);
+    drift?.gain.gain.setTargetAtTime(racing && (drifting || (offTrack && speed > 0.08)) ? (offTrack ? 0.14 : 0.28) : 0, now, 0.045);
+    this.loops.get('music')?.gain.gain.setTargetAtTime(racing ? 0.32 : 0, now, 0.08);
+  }
 
-    if (!isPlaying) {
-      this.engineGain?.gain.setTargetAtTime(0, now, 0.06);
-      this.driftGain?.gain.setTargetAtTime(0, now, 0.05);
-      this.nitroGain?.gain.setTargetAtTime(0, now, 0.05);
-      this.gravelGain?.gain.setTargetAtTime(0, now, 0.05);
-      return;
-    }
-
-    const baseFreq = 58 + rpmRatio * 145 + (isBoosting ? 36 : 0);
-    this.engineOsc1?.frequency.setTargetAtTime(baseFreq, now, 0.04);
-    this.engineOsc2?.frequency.setTargetAtTime(baseFreq * 1.99, now, 0.04);
-    this.engineGain?.gain.setTargetAtTime(0.08 + speedRatio * 0.14, now, 0.05);
-
-    this.driftGain?.gain.setTargetAtTime(isDrifting && !isOffTrack ? 0.14 : 0, now, 0.05);
-    if (this.driftFilter) {
-      this.driftFilter.frequency.setTargetAtTime(1150 + speedRatio * 480, now, 0.06);
-    }
-
-    this.nitroGain?.gain.setTargetAtTime(isBoosting ? 0.24 : 0, now, 0.05);
-    this.gravelGain?.gain.setTargetAtTime(isOffTrack && speedRatio > 0.08 ? 0.22 * speedRatio : 0, now, 0.05);
+  private play(sound: Sound, volume: number, rate = 1): void {
+    const buffer = this.buffers.get(sound);
+    if (!this.context || !this.master || !buffer || this.muted || this.suspended) return;
+    const source = this.context.createBufferSource();
+    const gain = this.context.createGain();
+    source.buffer = buffer;
+    source.playbackRate.value = rate;
+    gain.gain.value = volume;
+    source.connect(gain).connect(this.master);
+    source.onended = () => { source.disconnect(); gain.disconnect(); };
+    source.start();
   }
 
   public playImpact(): void {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(150, now);
-    osc.frequency.exponentialRampToValueAtTime(34, now + 0.28);
-    g.gain.setValueAtTime(0.45, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.31);
+    this.play('impact', 0.75);
   }
 
   public playBeep(highPitch: boolean): void {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(highPitch ? 880 : 440, now);
-    g.gain.setValueAtTime(0.24, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + (highPitch ? 0.32 : 0.18));
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.35);
+    this.play('beep', 0.4, highPitch ? 1.3 : 1);
   }
 
   public dispose(): void {
-    if (this.ctx) {
-      void this.ctx.close();
-      this.ctx = null;
-    }
-    this.initialized = false;
+    if (this.context) void this.context.close().catch(() => {});
+    this.context = null;
+    this.master = null;
+    this.loops.clear();
+    this.buffers.clear();
   }
 }
