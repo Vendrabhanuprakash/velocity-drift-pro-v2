@@ -55,10 +55,10 @@
 }
 
 .game-hud {
-  padding: max(0.75rem, calc(env(safe-area-inset-top, 0px) + 0.5rem))
-    max(0.625rem, calc(env(safe-area-inset-right, 0px) + 0.5rem))
-    max(0.625rem, calc(env(safe-area-inset-bottom, 0px) + 0.5rem))
-    max(0.625rem, calc(env(safe-area-inset-left, 0px) + 0.5rem));
+  padding: max(0.5rem, calc(env(safe-area-inset-top, 0px) + 0.25rem))
+    max(0.5rem, calc(env(safe-area-inset-right, 0px) + 0.25rem))
+    max(0.5rem, calc(env(safe-area-inset-bottom, 0px) + 0.25rem))
+    max(0.5rem, calc(env(safe-area-inset-left, 0px) + 0.25rem));
 }
 
 .game-panel { touch-action: pan-y; }
@@ -66,15 +66,37 @@
 .race-speed { grid-column: 2; }
 .thumb-pad { width: min(42vw, 12rem); min-height: 5.25rem; }
 
+@media (max-height: 520px) and (orientation: landscape) {
+  .garage-aside {
+    position: fixed !important;
+    right: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: 280px !important;
+    max-height: 100% !important;
+    border-radius: 1rem 0 0 1rem !important;
+    border-left: 1px solid rgba(255, 255, 255, 0.15) !important;
+    border-top: 0 !important;
+  }
+  .garage-showroom {
+    right: 280px !important;
+    bottom: 0 !important;
+  }
+  .garage-specs {
+    max-width: 220px !important;
+  }
+}
+
 @media (max-width: 639px) {
   .race-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .race-speed > :first-child { padding: 0.4rem 0.5rem; }
-  .race-speed > :first-child .text-4xl { font-size: 1.55rem; }
+  .race-speed > :first-child .text-4xl { font-size: 1.4rem; }
+  .race-speed > :first-child .text-lg { font-size: 1rem; }
   .steering-pedals button, .drive-pedals button {
-    min-width: 44px;
-    height: 44px;
-    padding-inline: 0.3rem;
-    font-size: 0.65rem;
+    min-width: 42px;
+    height: 42px;
+    padding-inline: 0.25rem;
+    font-size: 0.6rem;
   }
   .steering-pedals button { width: auto; }
 }
@@ -87,8 +109,9 @@
 }
 
 @media (max-width: 479px) {
-  .race-tools button { padding-inline: 0.4rem; }
-  .race-stats > :first-child { gap: 0.25rem; }
-  .race-stats > :first-child > div { padding-inline: 0.45rem; }
-  .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.2rem 0.55rem; padding-inline: 0.45rem; }
+  .race-tools button { padding-inline: 0.35rem; font-size: 0.65rem; }
+  .race-tools svg { width: 0.9rem; height: 0.9rem; }
+  .race-stats > :first-child { gap: 0.2rem; }
+  .race-stats > :first-child > div { padding-inline: 0.35rem; font-size: 0.65rem; }
+  .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.15rem 0.4rem; padding-inline: 0.35rem; }
 }

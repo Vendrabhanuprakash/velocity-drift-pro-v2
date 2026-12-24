@@ -14,6 +14,38 @@
   </head>
   <body class="bg-slate-950 text-white overflow-hidden select-none">
     <div id="root"></div>
+
+    <!-- Mobile Rotate Lock Overlay -->
+    <div id="rotate-lock" class="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#060911] text-center p-8 hidden">
+      <div class="w-20 h-20 mb-8 text-sky-500 animate-pulse">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+        </svg>
+      </div>
+      <h2 class="text-2xl font-bold mb-3">Please Rotate Device</h2>
+      <p class="text-slate-400 max-w-xs">Velocity Drift Pro is optimized for landscape play. Please flip your phone to start racing!</p>
+    </div>
+
+    <style>
+      @media (max-width: 900px) and (orientation: portrait) {
+        #rotate-lock { display: flex !important; }
+      }
+    </style>
+
+    <script>
+      // Request landscape lock on first interaction
+      window.addEventListener('pointerdown', function() {
+        try {
+          if (document.documentElement.requestFullscreen) {
+            document.documentElement.requestFullscreen().catch(() => {});
+          }
+          if (screen.orientation && screen.orientation.lock) {
+            screen.orientation.lock('landscape').catch(() => {});
+          }
+        } catch (e) {}
+      }, { once: true });
+    </script>
+
     <script type="module" src="/src/bootstrap.ts"></script>
   </body>
 </html>

@@ -656,7 +656,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
           {/* Optional Once-Per-Run Repair & Keep Combo Card */}
           {telemetry.phase === 'racing' && telemetry.showReviveCard && telemetry.reviveAvailable && (
-            <div className="pointer-events-auto mt-2 bg-slate-950/95 border border-rose-500/75 rounded-2xl px-5 py-3.5 shadow-2xl flex flex-col items-center gap-2.5">
+            <div className="pointer-events-auto fixed bottom-32 left-1/2 -translate-x-1/2 z-[70] bg-slate-950/95 border border-rose-500/75 rounded-2xl px-5 py-3.5 shadow-2xl flex flex-col items-center gap-2.5">
               <div className="flex items-center gap-2 text-rose-400 font-display text-base font-bold">
                 <ShieldAlert className="w-5 h-5" />
                 <span>{t.repairTitle}</span>
@@ -1658,7 +1658,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Bottom Controls & Speedometer Row */}
       {isPlaying && (
-        <div className="race-controls relative z-10 grid items-end gap-2">
+        <div className="race-controls fixed bottom-[12px] left-[12px] right-[12px] z-60 grid items-end gap-2">
           {showDrivingTip && (
             <p className="pointer-events-none absolute bottom-full left-1/2 mb-3 w-max max-w-full -translate-x-1/2 rounded-lg bg-slate-950/90 px-3 py-2 text-center text-xs text-white">
               {oneHanded ? 'Hold to drive · Slide left/right to steer, down to drift, up to boost'
