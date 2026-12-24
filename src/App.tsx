@@ -3,9 +3,12 @@ import { RACER_CONFIGS, RacingEngine } from './game/engine';
 import { HudOverlay, LEVEL_UNLOCK_COST } from './components/HudOverlay';
 import { MinimapHandle } from './components/Minimap';
 import {
+  checkAdBlockStatus,
   createRacePerformanceSampler,
   DEFAULT_SAVE_DATA,
+  getBridgeLanguage,
   getInitialAudioEnabled,
+  hideBannerSafe,
   isTouchDevice,
   loadSaveData,
   notifyGameReady,
@@ -14,18 +17,28 @@ import {
   requestRewardedAd,
   saveGameData,
   sendLifecycleMessage,
+  setFirstRunCompletedFlag,
+  showBannerSafe,
   submitLeaderboardScore,
+  trackAnalyticsEvent,
 } from './playgama';
-import { getPaintFinish, getRimFinish, getSpoilerStyle } from './game/garage';
+import { getPaintFinish, getRimFinish, getSpoilerStyle, getUnderglowSpec } from './game/garage';
+import { detectInitialLanguage } from './game/i18n';
+import { getDailyCrateReward, getMissionByIndex, getTodayKey } from './game/missions';
 import {
+  GameMode,
+  GarageFocusPart,
   HudTelemetry,
   InputState,
+  LanguageCode,
   LevelId,
   MinimapRacerPoint,
   PaintFinishId,
   RimFinishId,
   ScreenTagProjection,
   SpoilerStyleId,
+  TimeOfDay,
+  UnderglowId,
 } from './types/racing';
 
 const INITIAL_TELEMETRY: HudTelemetry = {
@@ -65,6 +78,19 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   cameraMode: 'chase',
   audioMuted: false,
   standings: [],
+  gameMode: 'race',
+  timeOfDay: 'day',
+  driftDistanceM: 0,
+  nearMissCount: 0,
+  nearMissScore: 0,
+  comboTimerRatio: 0,
+  starsCollected: 0,
+  totalStars: 12,
+  damageStage: 0,
+  reviveAvailable: true,
+  showReviveCard: false,
+  slowMoActive: false,
+  trickTargetScore: 8500,
 };
 
 const INITIAL_INPUT: InputState = {
@@ -106,8 +132,14 @@ export default function App() {
   const [leaderboardStatus, setLeaderboardStatus] = useState<'idle' | 'submitted' | 'unavailable' | 'failed'>('idle');
   const [rewardAdClaimed, setRewardAdClaimed] = useState(false);
   const [rewardAdLoading, setRewardAdLoading] = useState(false);
+  const [startNitroReady, setStartNitroReady] = useState(false);
+  const [trialItem, setTrialItem] = useState<{ kind: 'paint' | 'spoiler' | 'rim' | 'underglow'; id: string; label: string } | null>(null);
+  const [garageOpen, setGarageOpen] = useState(false);
   const raceFinishHandledRef = useRef(false);
   const previousPhaseRef = useRef(INITIAL_TELEMETRY.phase);
+  const missionAwardLockRef = useRef<number>(-1);
+  const maxAirTimeThisRunRef = useRef(0);
+  const maxSpeedThisRunRef = useRef(0);
 
   const inputRef = useRef<InputState>({ ...INITIAL_INPUT });
 
@@ -160,33 +192,25 @@ export default function App() {
   const handleSelectOrBuyPaint = useCallback(
     (id: PaintFinishId) => {
       const current = saveDataRef.current;
-      const unlocked = current.unlockedPaints.includes(id);
-      if (!unlocked) {
-        const cost = getPaintFinish(id).cost;
-        if (current.coins < cost) return;
-        const nextSave: GameSaveData = {
-          ...current,
-          coins: current.coins - cost,
-          unlockedPaints: [...current.unlockedPaints, id],
-          equippedPaint: id,
-        };
-        updateSaveData(nextSave, true);
-        engineRef.current?.applyCustomization({
-          paintId: nextSave.equippedPaint,
-          spoilerId: nextSave.equippedSpoiler,
-          rimId: nextSave.equippedRim,
-        });
-        return;
-      }
-      const nextSave: GameSaveData = { ...current, equippedPaint: id };
+      // Paint finishes are always free to equip right away
+      const nextUnlocked = current.unlockedPaints.includes(id)
+        ? current.unlockedPaints
+        : [...current.unlockedPaints, id];
+      const nextSave: GameSaveData = {
+        ...current,
+        unlockedPaints: nextUnlocked,
+        equippedPaint: id,
+      };
       updateSaveData(nextSave, true);
       engineRef.current?.applyCustomization({
         paintId: nextSave.equippedPaint,
-        spoilerId: nextSave.equippedSpoiler,
-        rimId: nextSave.equippedRim,
+        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
+        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
+        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
       });
+      engineRef.current?.playBoltOnClick('paint');
     },
-    [updateSaveData]
+    [trialItem, updateSaveData]
   );
 
   const handleSelectOrBuySpoiler = useCallback(
@@ -202,23 +226,29 @@ export default function App() {
           unlockedSpoilers: [...current.unlockedSpoilers, id],
           equippedSpoiler: id,
         };
+        if (trialItem?.kind === 'spoiler') setTrialItem(null);
         updateSaveData(nextSave, true);
         engineRef.current?.applyCustomization({
           paintId: nextSave.equippedPaint,
           spoilerId: nextSave.equippedSpoiler,
-          rimId: nextSave.equippedRim,
+          rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
+          underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
         });
+        engineRef.current?.playBoltOnClick('spoiler');
         return;
       }
+      if (trialItem?.kind === 'spoiler') setTrialItem(null);
       const nextSave: GameSaveData = { ...current, equippedSpoiler: id };
       updateSaveData(nextSave, true);
       engineRef.current?.applyCustomization({
         paintId: nextSave.equippedPaint,
         spoilerId: nextSave.equippedSpoiler,
-        rimId: nextSave.equippedRim,
+        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
+        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
       });
+      engineRef.current?.playBoltOnClick('spoiler');
     },
-    [updateSaveData]
+    [trialItem, updateSaveData]
   );
 
   const handleSelectOrBuyRim = useCallback(
@@ -234,31 +264,262 @@ export default function App() {
           unlockedRims: [...current.unlockedRims, id],
           equippedRim: id,
         };
+        if (trialItem?.kind === 'rim') setTrialItem(null);
         updateSaveData(nextSave, true);
         engineRef.current?.applyCustomization({
           paintId: nextSave.equippedPaint,
-          spoilerId: nextSave.equippedSpoiler,
+          spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
           rimId: nextSave.equippedRim,
+          underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
         });
+        engineRef.current?.playBoltOnClick('rim');
         return;
       }
+      if (trialItem?.kind === 'rim') setTrialItem(null);
       const nextSave: GameSaveData = { ...current, equippedRim: id };
       updateSaveData(nextSave, true);
       engineRef.current?.applyCustomization({
         paintId: nextSave.equippedPaint,
-        spoilerId: nextSave.equippedSpoiler,
+        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
         rimId: nextSave.equippedRim,
+        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
       });
+      engineRef.current?.playBoltOnClick('rim');
+    },
+    [trialItem, updateSaveData]
+  );
+
+  const handleSelectOrBuyUnderglow = useCallback(
+    (id: UnderglowId) => {
+      const current = saveDataRef.current;
+      const unlocked = (current.unlockedUnderglows || ['none']).includes(id);
+      if (!unlocked) {
+        const cost = getUnderglowSpec(id).cost;
+        if (current.coins < cost) return;
+        const nextSave: GameSaveData = {
+          ...current,
+          coins: current.coins - cost,
+          unlockedUnderglows: [...(current.unlockedUnderglows || ['none']), id],
+          equippedUnderglow: id,
+        };
+        if (trialItem?.kind === 'underglow') setTrialItem(null);
+        updateSaveData(nextSave, true);
+        engineRef.current?.applyCustomization({
+          paintId: nextSave.equippedPaint,
+          spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
+          rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
+          underglowId: nextSave.equippedUnderglow,
+        });
+        engineRef.current?.playBoltOnClick('underglow');
+        return;
+      }
+      if (trialItem?.kind === 'underglow') setTrialItem(null);
+      const nextSave: GameSaveData = { ...current, equippedUnderglow: id };
+      updateSaveData(nextSave, true);
+      engineRef.current?.applyCustomization({
+        paintId: nextSave.equippedPaint,
+        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
+        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
+        underglowId: nextSave.equippedUnderglow,
+      });
+      engineRef.current?.playBoltOnClick('underglow');
+    },
+    [trialItem, updateSaveData]
+  );
+
+  const handlePreviewPaint = useCallback(
+    (id: PaintFinishId) => {
+      const cur = saveDataRef.current;
+      engineRef.current?.applyCustomization({
+        paintId: id,
+        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
+        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
+        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
+      });
+      engineRef.current?.playBoltOnClick('paint');
+    },
+    [trialItem]
+  );
+
+  const handlePreviewSpoiler = useCallback(
+    (id: SpoilerStyleId) => {
+      const cur = saveDataRef.current;
+      engineRef.current?.applyCustomization({
+        paintId: cur.equippedPaint,
+        spoilerId: id,
+        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
+        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
+      });
+      engineRef.current?.playBoltOnClick('spoiler');
+    },
+    [trialItem]
+  );
+
+  const handlePreviewRim = useCallback(
+    (id: RimFinishId) => {
+      const cur = saveDataRef.current;
+      engineRef.current?.applyCustomization({
+        paintId: cur.equippedPaint,
+        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
+        rimId: id,
+        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
+      });
+      engineRef.current?.playBoltOnClick('rim');
+    },
+    [trialItem]
+  );
+
+  const handlePreviewUnderglow = useCallback(
+    (id: UnderglowId) => {
+      const cur = saveDataRef.current;
+      engineRef.current?.applyCustomization({
+        paintId: cur.equippedPaint,
+        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
+        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
+        underglowId: id,
+      });
+      engineRef.current?.playBoltOnClick('underglow');
+    },
+    [trialItem]
+  );
+
+  const handleRevertPreview = useCallback(() => {
+    const cur = saveDataRef.current;
+    engineRef.current?.applyCustomization({
+      paintId: cur.equippedPaint,
+      spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
+      rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
+      underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
+    });
+  }, [trialItem]);
+
+  const handleGarageFocus = useCallback((part: GarageFocusPart) => {
+    engineRef.current?.setGarageFocus(part);
+  }, []);
+
+  const makeAdCallbacks = useCallback(
+    () => ({
+      onOpened: () => {
+        engineRef.current?.pauseFromSystem();
+        engineRef.current?.setSystemMuted(true);
+      },
+      onClosed: () => {
+        engineRef.current?.setSystemMuted(!getInitialAudioEnabled());
+        engineRef.current?.resumeFromSystem();
+      },
+    }),
+    []
+  );
+
+  const handleGarageToggle = useCallback(
+    (open: boolean) => {
+      setGarageOpen(open);
+      engineRef.current?.setGaragePreview(open);
+      if (!open) {
+        handleRevertPreview();
+      }
+    },
+    [handleRevertPreview]
+  );
+
+  const handleSetTimeOfDay = useCallback(
+    (timeOfDay: TimeOfDay) => {
+      engineRef.current?.setTimeOfDay(timeOfDay);
+      updateSaveData({ ...saveDataRef.current, timeOfDay }, true);
     },
     [updateSaveData]
   );
 
-  const handleGarageToggle = useCallback((open: boolean) => {
-    engineRef.current?.setGaragePreview(open);
+  const handleSetGameMode = useCallback((mode: GameMode) => {
+    engineRef.current?.setGameMode(mode);
   }, []);
 
+  const handleSetLanguage = useCallback(
+    (language: LanguageCode) => {
+      updateSaveData({ ...saveDataRef.current, language }, true);
+    },
+    [updateSaveData]
+  );
+
+  const handleClaimDailyCrate = useCallback(() => {
+    const current = saveDataRef.current;
+    const today = getTodayKey();
+    if (current.lastLoginDay === today) return;
+    const streak = (current.dailyStreak ?? 0) + 1;
+    const reward = getDailyCrateReward(streak);
+    updateSaveData(
+      {
+        ...current,
+        coins: current.coins + reward,
+        dailyStreak: streak,
+        lastLoginDay: today,
+      },
+      true
+    );
+    engineRef.current?.playGarageRev();
+  }, [updateSaveData]);
+
+  const handleTrialGarageItem = useCallback(
+    async (kind: 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => {
+      if (rewardAdLoading) return;
+      setRewardAdLoading(true);
+      try {
+        const watched = await requestRewardedAd('garage_trial_1race', makeAdCallbacks());
+        if (watched) {
+          const cur = saveDataRef.current;
+          const label =
+            kind === 'paint'
+              ? getPaintFinish(id as PaintFinishId).name
+              : kind === 'spoiler'
+                ? getSpoilerStyle(id as SpoilerStyleId).name
+                : kind === 'rim'
+                  ? getRimFinish(id as RimFinishId).name
+                  : `${getUnderglowSpec(id as UnderglowId).name} Glow`;
+          setTrialItem({ kind, id, label });
+          engineRef.current?.applyCustomization({
+            paintId: kind === 'paint' ? (id as PaintFinishId) : cur.equippedPaint,
+            spoilerId: kind === 'spoiler' ? (id as SpoilerStyleId) : cur.equippedSpoiler,
+            rimId: kind === 'rim' ? (id as RimFinishId) : cur.equippedRim,
+            underglowId: kind === 'underglow' ? (id as UnderglowId) : cur.equippedUnderglow,
+          });
+          engineRef.current?.playBoltOnClick(kind);
+        }
+      } finally {
+        setRewardAdLoading(false);
+      }
+    },
+    [makeAdCallbacks, rewardAdLoading]
+  );
+
+  const handleWatchStartNitroAd = useCallback(async () => {
+    if (startNitroReady || rewardAdLoading) return;
+    setRewardAdLoading(true);
+    try {
+      const watched = await requestRewardedAd('start_full_nitro', makeAdCallbacks());
+      if (watched) {
+        setStartNitroReady(true);
+        engineRef.current?.setStartWithFullNitro(true);
+      }
+    } finally {
+      setRewardAdLoading(false);
+    }
+  }, [makeAdCallbacks, rewardAdLoading, startNitroReady]);
+
+  const handleWatchReviveAd = useCallback(async () => {
+    if (rewardAdLoading) return;
+    setRewardAdLoading(true);
+    try {
+      const watched = await requestRewardedAd('revive_repair_keep_combo', makeAdCallbacks());
+      if (watched) {
+        engineRef.current?.reviveAndRepair();
+      }
+    } finally {
+      setRewardAdLoading(false);
+    }
+  }, [makeAdCallbacks, rewardAdLoading]);
+
   const handleFinishArena = useCallback(() => {
-    engineRef.current?.finishStuntSession();
+    engineRef.current?.finishCurrentRun();
   }, []);
 
   const handleStartRace = useCallback(() => {
@@ -267,12 +528,24 @@ export default function App() {
     }
     applyInput(INITIAL_INPUT);
     raceFinishHandledRef.current = false;
+    maxAirTimeThisRunRef.current = 0;
+    maxSpeedThisRunRef.current = 0;
     setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
+    setGarageOpen(false);
     engineRef.current?.setGaragePreview(false);
+    // Apply trial item override for this race if active
+    const cur = saveDataRef.current;
+    engineRef.current?.applyCustomization({
+      paintId: trialItem?.kind === 'paint' ? (trialItem.id as PaintFinishId) : cur.equippedPaint,
+      spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
+      rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
+      underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
+    });
     engineRef.current?.startRace();
-  }, [applyInput, touchControlsEnabled]);
+    trackAnalyticsEvent('race_started', { level: telemetry.levelId, mode: telemetry.gameMode });
+  }, [applyInput, telemetry.gameMode, telemetry.levelId, touchControlsEnabled, trialItem]);
 
   const handleNextLevel = useCallback(() => {
     const engine = engineRef.current;
@@ -293,6 +566,16 @@ export default function App() {
     setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
+    setStartNitroReady(false);
+    setTrialItem(null);
+    engineRef.current?.setStartWithFullNitro(false);
+    const cur = saveDataRef.current;
+    engineRef.current?.applyCustomization({
+      paintId: cur.equippedPaint,
+      spoilerId: cur.equippedSpoiler,
+      rimId: cur.equippedRim,
+      underglowId: cur.equippedUnderglow,
+    });
     engineRef.current?.returnToMenu();
   }, []);
 
@@ -300,7 +583,7 @@ export default function App() {
     if (rewardAdClaimed || rewardAdLoading || lastRaceCoins <= 0) return;
     setRewardAdLoading(true);
     try {
-      const watched = await requestRewardedAd('double_coins_reward');
+      const watched = await requestRewardedAd('double_coins_reward', makeAdCallbacks());
       if (watched) {
         const current = saveDataRef.current;
         const nextSave: GameSaveData = {
@@ -313,7 +596,7 @@ export default function App() {
     } finally {
       setRewardAdLoading(false);
     }
-  }, [lastRaceCoins, rewardAdClaimed, rewardAdLoading, updateSaveData]);
+  }, [lastRaceCoins, makeAdCallbacks, rewardAdClaimed, rewardAdLoading, updateSaveData]);
 
   // Load progress before exposing the menu and apply the host's initial audio state.
   useEffect(() => {
@@ -326,11 +609,36 @@ export default function App() {
     const engine = new RacingEngine(container, {
       initialMuted,
       onRaceFrame: createRacePerformanceSampler(),
-      maxPixelRatio: isTouchDevice() ? 1.5 : 2,
+      maxPixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
       onFirstFrame: () => {
         setFirstFrameReady(true);
       },
-      onTelemetry: (t) => setTelemetry(t),
+      onStarCollected: (starId: string) => {
+        const current = saveDataRef.current;
+        const set = new Set<string>(current.collectedStarIds || []);
+        if (set.has(starId)) return;
+        set.add(starId);
+        const allFound = set.size >= 12 && !current.starRewardUnlocked;
+        const bonusCoins = allFound ? 2150 : 150;
+        const unlockedPaints: PaintFinishId[] = allFound && !current.unlockedPaints.includes('emerald_carbon')
+          ? [...current.unlockedPaints, 'emerald_carbon']
+          : current.unlockedPaints;
+        updateSaveData(
+          {
+            ...current,
+            coins: current.coins + bonusCoins,
+            collectedStarIds: Array.from(set),
+            starRewardUnlocked: current.starRewardUnlocked || allFound,
+            unlockedPaints,
+          },
+          true
+        );
+      },
+      onTelemetry: (t) => {
+        if (t.airTime > maxAirTimeThisRunRef.current) maxAirTimeThisRunRef.current = t.airTime;
+        if (t.speedKmh > maxSpeedThisRunRef.current) maxSpeedThisRunRef.current = t.speedKmh;
+        setTelemetry(t);
+      },
       onMinimap: (pts: MinimapRacerPoint[]) => {
         minimapRef.current?.drawRacers(pts);
       },
@@ -355,18 +663,25 @@ export default function App() {
 
     engineRef.current = engine;
     setTrackOutline(engine.getTrackOutline());
+    void checkAdBlockStatus();
 
     void loadSaveData().then((loaded) => {
       if (cancelled) return;
-      engine.setUserMuted(loaded.muted);
+      const detectedLang = loaded.language || detectInitialLanguage(getBridgeLanguage());
+      const normalized: GameSaveData = { ...loaded, language: detectedLang };
+      setFirstRunCompletedFlag(Boolean(normalized.firstRunDone));
+      engine.setUserMuted(normalized.muted);
+      engine.setTimeOfDay(normalized.timeOfDay || 'day');
+      engine.syncCollectedStars(normalized.collectedStarIds || []);
       engine.applyCustomization({
-        paintId: loaded.equippedPaint,
-        spoilerId: loaded.equippedSpoiler,
-        rimId: loaded.equippedRim,
+        paintId: normalized.equippedPaint,
+        spoilerId: normalized.equippedSpoiler,
+        rimId: normalized.equippedRim,
+        underglowId: normalized.equippedUnderglow,
       });
-      saveDataRef.current = loaded;
+      saveDataRef.current = normalized;
       saveLoadedRef.current = true;
-      setSaveData(loaded);
+      setSaveData(normalized);
       setSaveLoaded(true);
     });
 
@@ -444,6 +759,67 @@ export default function App() {
     previousPhaseRef.current = telemetry.phase;
   }, [telemetry.phase, telemetry.levelId]);
 
+  // Safe banners ONLY on Pause, Garage, and Results (never overlapping active gameplay)
+  useEffect(() => {
+    const showOnScreen =
+      telemetry.phase === 'paused' ||
+      telemetry.phase === 'finished' ||
+      (telemetry.phase === 'menu' && garageOpen);
+    if (showOnScreen) {
+      showBannerSafe();
+    } else {
+      hideBannerSafe();
+    }
+  }, [garageOpen, telemetry.phase]);
+
+  // Sequential Missions automatic completion tracker
+  useEffect(() => {
+    if (!saveLoaded || telemetry.phase !== 'racing' && telemetry.phase !== 'finished') return;
+    const idx = saveDataRef.current.missionIndex ?? 0;
+    if (missionAwardLockRef.current === idx) return;
+    const mission = getMissionByIndex(idx);
+    if (!mission) return;
+
+    let done = false;
+    if (mission.id === 'drift_300m' && telemetry.driftDistanceM >= 300) done = true;
+    else if (mission.id === 'speed_280' && maxSpeedThisRunRef.current >= 280) done = true;
+    else if (mission.id === 'near_miss_3' && telemetry.nearMissCount >= 3) done = true;
+    else if (mission.id === 'air_time_2' && maxAirTimeThisRunRef.current >= 2.0) done = true;
+    else if (
+      mission.id === 'win_race' &&
+      telemetry.phase === 'finished' &&
+      !telemetry.isArena &&
+      telemetry.gameMode === 'race' &&
+      telemetry.position === 1
+    ) {
+      done = true;
+    }
+
+    if (done) {
+      missionAwardLockRef.current = idx;
+      const cur = saveDataRef.current;
+      updateSaveData(
+        {
+          ...cur,
+          missionIndex: idx + 1,
+          missionProgress: 0,
+          coins: cur.coins + mission.rewardCredits,
+        },
+        true
+      );
+      trackAnalyticsEvent('mission_completed', { mission: mission.id, reward: mission.rewardCredits });
+    }
+  }, [
+    saveLoaded,
+    telemetry.phase,
+    telemetry.driftDistanceM,
+    telemetry.nearMissCount,
+    telemetry.isArena,
+    telemetry.gameMode,
+    telemetry.position,
+    updateSaveData,
+  ]);
+
   // Award race progress and request an interstitial at the results screen.
   useEffect(() => {
     if (telemetry.phase !== 'finished') {
@@ -456,21 +832,32 @@ export default function App() {
     if (raceFinishHandledRef.current) return;
     raceFinishHandledRef.current = true;
 
-    const raceBonus = telemetry.isArena ? 0 : Math.max(1, 7 - telemetry.position) * 50;
+    const isSolo =
+      telemetry.isArena ||
+      telemetry.gameMode === 'time_trial' ||
+      telemetry.gameMode === 'trick' ||
+      telemetry.gameMode === 'traffic' ||
+      telemetry.gameMode === 'free_drive';
+    const raceBonus = isSolo ? 0 : Math.max(1, 7 - telemetry.position) * 50;
     const earnedCoins =
       raceBonus +
       Math.round(telemetry.driftScore * 0.15) +
       Math.round(telemetry.airScore * 0.18) +
+      Math.round(telemetry.nearMissScore * 0.25) +
       telemetry.ringsCollected * 25;
-    const timeBonus = telemetry.isArena
+    const timeBonus = isSolo
       ? 0
       : Math.max(0, Math.round((180000 - telemetry.totalTimeMs) / 50));
-    const positionScore = telemetry.isArena ? 0 : Math.max(1, 7 - telemetry.position) * 500;
-    const totalScore = positionScore + telemetry.driftScore + telemetry.airScore + timeBonus;
+    const positionScore = isSolo ? 0 : Math.max(1, 7 - telemetry.position) * 500;
+    const totalScore =
+      positionScore + telemetry.driftScore + telemetry.airScore + telemetry.nearMissScore + timeBonus;
 
     setLastRaceCoins(Math.max(25, earnedCoins));
     setLastRaceScore(totalScore);
     setRewardAdClaimed(false);
+    setStartNitroReady(false);
+    setTrialItem(null);
+    engineRef.current?.setStartWithFullNitro(false);
 
     const current = saveDataRef.current;
     const nextUnlockedSet = new Set<LevelId>(current.unlockedLevels);
@@ -487,9 +874,18 @@ export default function App() {
       bestScore: Math.max(current.bestScore, totalScore),
       bestDriftCombo: Math.max(current.bestDriftCombo, telemetry.bestDriftCombo),
       bestAirScore: Math.max(current.bestAirScore, telemetry.airScore),
+      nearMissBest: Math.max(current.nearMissBest ?? 0, telemetry.nearMissCount),
+      firstRunDone: true,
     };
 
     updateSaveData(nextSave, true);
+    setFirstRunCompletedFlag(true);
+    trackAnalyticsEvent('race_finished', {
+      level: telemetry.levelId,
+      mode: telemetry.gameMode,
+      score: totalScore,
+      nearMisses: telemetry.nearMissCount,
+    });
     void submitLeaderboardScore(totalScore).then((status) => {
       setLeaderboardStatus(status);
     });
@@ -499,9 +895,12 @@ export default function App() {
     telemetry.position,
     telemetry.driftScore,
     telemetry.airScore,
+    telemetry.nearMissScore,
+    telemetry.nearMissCount,
     telemetry.bestDriftCombo,
     telemetry.ringsCollected,
     telemetry.isArena,
+    telemetry.gameMode,
     telemetry.totalTimeMs,
     telemetry.levelId,
     updateSaveData,
@@ -513,7 +912,7 @@ export default function App() {
       if (code === 'KeyS' || code === 'ArrowDown' || key === 's' || key === 'S') return 'brake';
       if (code === 'KeyA' || code === 'ArrowLeft' || key === 'a' || key === 'A') return 'steerLeft';
       if (code === 'KeyD' || code === 'ArrowRight' || key === 'd' || key === 'D') return 'steerRight';
-      if (code === 'Space') return 'nitro';
+      if (code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') return 'nitro';
       return null;
     };
 
@@ -529,10 +928,19 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyB') {
+        engineRef.current?.setManualSlowMo(true);
+        return;
+      }
+
       if (e.repeat) return;
 
       if (e.code === 'KeyC' || e.key === 'c' || e.key === 'C') {
         engineRef.current?.toggleCameraMode();
+      } else if (e.code === 'KeyR') {
+        engineRef.current?.triggerInstantReset();
+      } else if (e.code === 'KeyY' && telemetry.showReviveCard && telemetry.reviveAvailable) {
+        void handleWatchReviveAd();
       } else if (e.code === 'KeyP') {
         applyInput(INITIAL_INPUT);
         engineRef.current?.togglePause();
@@ -540,6 +948,10 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'KeyB') {
+        engineRef.current?.setManualSlowMo(false);
+        return;
+      }
       if (e.code === 'Space' && e.target instanceof HTMLButtonElement && !inputRef.current.nitro) return;
       const mapped = mapKeyToInput(e.code, e.key);
       if (mapped) {
@@ -556,7 +968,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [applyInput]);
+  }, [applyInput, handleWatchReviveAd, telemetry.reviveAvailable, telemetry.showReviveCard]);
 
   return (
     <main onContextMenu={(event) => event.preventDefault()} className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -602,6 +1014,8 @@ export default function App() {
           rewardAdClaimed={rewardAdClaimed}
           rewardAdLoading={rewardAdLoading}
           rewardedAdsSupported={rewardedAdsSupported}
+          startNitroReady={startNitroReady}
+          trialLabel={trialItem?.label ?? null}
           touchControlsEnabled={touchControlsEnabled}
           trackOutline={trackOutline}
           minimapRef={minimapRef}
@@ -610,6 +1024,14 @@ export default function App() {
           onSelectOrBuyPaint={handleSelectOrBuyPaint}
           onSelectOrBuySpoiler={handleSelectOrBuySpoiler}
           onSelectOrBuyRim={handleSelectOrBuyRim}
+          onSelectOrBuyUnderglow={handleSelectOrBuyUnderglow}
+          onPreviewPaint={handlePreviewPaint}
+          onPreviewSpoiler={handlePreviewSpoiler}
+          onPreviewRim={handlePreviewRim}
+          onPreviewUnderglow={handlePreviewUnderglow}
+          onRevertPreview={handleRevertPreview}
+          onGarageFocus={handleGarageFocus}
+          onTrialGarageItem={handleTrialGarageItem}
           onGarageToggle={handleGarageToggle}
           onFinishArena={handleFinishArena}
           onStartRace={handleStartRace}
@@ -630,6 +1052,15 @@ export default function App() {
             engineRef.current?.setUserMuted(!current.muted, true);
             updateSaveData({ ...current, muted: !current.muted });
           }}
+          onSetTimeOfDay={handleSetTimeOfDay}
+          onSetGameMode={handleSetGameMode}
+          onSetLanguage={handleSetLanguage}
+          onClaimDailyCrate={handleClaimDailyCrate}
+          onWatchStartNitroAd={handleWatchStartNitroAd}
+          onWatchReviveAd={handleWatchReviveAd}
+          onDismissRevive={() => engineRef.current?.dismissReviveCard()}
+          onInstantReset={() => engineRef.current?.triggerInstantReset()}
+          onSlowMoHold={(active) => engineRef.current?.setManualSlowMo(active)}
           onWatchRewardedAd={handleWatchRewardedAd}
           onInputChange={applyInput}
         />

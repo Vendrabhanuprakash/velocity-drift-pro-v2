@@ -1,4 +1,20 @@
-export type CameraMode = 'chase' | 'cockpit';
+export type CameraMode = 'chase' | 'cockpit' | 'hood' | 'far';
+
+export type GameMode = 'race' | 'time_trial' | 'trick' | 'traffic' | 'free_drive';
+
+export type TimeOfDay = 'day' | 'night';
+
+export type LanguageCode = 'en' | 'es' | 'pt' | 'ru' | 'tr' | 'de' | 'id';
+
+export interface ActiveMissionState {
+  index: number;
+  titleKey: string;
+  label: string;
+  current: number;
+  target: number;
+  rewardCredits: number;
+  completedAll: boolean;
+}
 
 export type RacePhase = 'menu' | 'countdown' | 'racing' | 'paused' | 'finished';
 
@@ -7,6 +23,7 @@ export type LevelId = 1 | 2 | 3 | 4;
 export type LevelDifficulty = 'Easy' | 'Medium' | 'Hard' | 'Stunt';
 
 export type PaintFinishId =
+  | 'liquid_silver'
   | 'midnight_blue'
   | 'crimson_pearl'
   | 'emerald_carbon'
@@ -20,10 +37,20 @@ export type SpoilerStyleId = 'gt_wing' | 'ducktail' | 'twin_pylon';
 
 export type RimFinishId = 'gunmetal' | 'satin_gold' | 'chrome';
 
+export type UnderglowId =
+  | 'none'
+  | 'electric_cyan'
+  | 'solar_gold'
+  | 'crimson_pulse'
+  | 'cyber_violet';
+
+export type GarageFocusPart = 'hero' | 'paint' | 'spoiler' | 'rim' | 'underglow';
+
 export interface CarCustomization {
   paintId: PaintFinishId;
   spoilerId: SpoilerStyleId;
   rimId: RimFinishId;
+  underglowId?: UnderglowId;
 }
 
 export interface LevelConfig {
@@ -96,6 +123,8 @@ export interface HudTelemetry {
   levelId: LevelId;
   levelName: string;
   levelDifficulty: LevelDifficulty;
+  gameMode: GameMode;
+  timeOfDay: TimeOfDay;
   trackLengthKm: number;
   speedKmh: number;
   gear: number;
@@ -104,12 +133,23 @@ export interface HudTelemetry {
   isBoosting: boolean;
   isDrifting: boolean;
   driftScore: number;
+  driftDistanceM: number;
   airScore: number;
+  nearMissCount: number;
+  nearMissScore: number;
   bestDriftCombo: number;
   currentCombo: number;
+  comboTimerRatio: number; // 0..1 remaining decay bar
   isAirborne: boolean;
   airTime: number;
   ringsCollected: number;
+  starsCollected: number;
+  totalStars: number;
+  damageStage: 0 | 1 | 2 | 3;
+  reviveAvailable: boolean;
+  showReviveCard: boolean;
+  slowMoActive: boolean;
+  trickTargetScore: number;
   stuntBanner: string | null;
   isArena: boolean;
   arenaTimeRemainingMs: number;

@@ -1,6 +1,14 @@
 import { version } from '../package.json';
-import { LevelId, PaintFinishId, RimFinishId, SpoilerStyleId } from './types/racing';
-import { PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES } from './game/garage';
+import {
+  LanguageCode,
+  LevelId,
+  PaintFinishId,
+  RimFinishId,
+  SpoilerStyleId,
+  TimeOfDay,
+  UnderglowId,
+} from './types/racing';
+import { PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES, UNDERGLOW_COLORS } from './game/garage';
 
 export interface GameSaveData {
   unlockedLevels: LevelId[];
@@ -14,8 +22,20 @@ export interface GameSaveData {
   equippedSpoiler: SpoilerStyleId;
   unlockedRims: RimFinishId[];
   equippedRim: RimFinishId;
+  unlockedUnderglows: UnderglowId[];
+  equippedUnderglow: UnderglowId;
   bestDriftCombo: number;
   bestAirScore: number;
+  timeOfDay: TimeOfDay;
+  language: LanguageCode;
+  collectedStarIds: string[];
+  missionIndex: number;
+  missionProgress: number;
+  dailyStreak: number;
+  lastLoginDay: string;
+  firstRunDone: boolean;
+  starRewardUnlocked: boolean;
+  nearMissBest: number;
 }
 
 export const DEFAULT_SAVE_DATA: GameSaveData = {
@@ -24,22 +44,40 @@ export const DEFAULT_SAVE_DATA: GameSaveData = {
   bestScore: 0,
   muted: false,
   oneHanded: false,
-  unlockedPaints: ['midnight_blue'],
-  equippedPaint: 'midnight_blue',
+  unlockedPaints: ['liquid_silver', 'midnight_blue'],
+  equippedPaint: 'liquid_silver',
   unlockedSpoilers: ['gt_wing'],
   equippedSpoiler: 'gt_wing',
   unlockedRims: ['gunmetal'],
   equippedRim: 'gunmetal',
+  unlockedUnderglows: ['none'],
+  equippedUnderglow: 'none',
   bestDriftCombo: 0,
   bestAirScore: 0,
+  timeOfDay: 'day',
+  language: 'en',
+  collectedStarIds: [],
+  missionIndex: 0,
+  missionProgress: 0,
+  dailyStreak: 0,
+  lastLoginDay: '',
+  firstRunDone: false,
+  starRewardUnlocked: false,
+  nearMissBest: 0,
 };
 
 const SAVE_KEY = 'velocity_drift_pro_save_v1';
 const VALID_PAINTS = new Set<PaintFinishId>(PAINT_FINISHES.map((p) => p.id));
 const VALID_SPOILERS = new Set<SpoilerStyleId>(SPOILER_STYLES.map((s) => s.id));
 const VALID_RIMS = new Set<RimFinishId>(RIM_FINISHES.map((r) => r.id));
+const VALID_UNDERGLOWS = new Set<UnderglowId>(UNDERGLOW_COLORS.map((u) => u.id));
+const VALID_LANGS = new Set<LanguageCode>(['en', 'es', 'pt', 'ru', 'tr', 'de', 'id']);
 let gameReadySent = false;
 let rewardedRequestActive = false;
+let skipNextInterstitial = false;
+let firstRunCompleted = false;
+let lastBannerShowMs = 0;
+let adBlockDetected = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -70,15 +108,16 @@ function sanitizeSaveData(value: unknown): GameSaveData {
           )
         )
       )
-    : ['midnight_blue'];
-  if (!unlockedPaints.includes('midnight_blue')) unlockedPaints.unshift('midnight_blue');
+    : ['liquid_silver', 'midnight_blue'];
+  if (!unlockedPaints.includes('liquid_silver')) unlockedPaints.unshift('liquid_silver');
+  if (!unlockedPaints.includes('midnight_blue')) unlockedPaints.push('midnight_blue');
 
   const equippedPaint: PaintFinishId =
     typeof value.equippedPaint === 'string' &&
     VALID_PAINTS.has(value.equippedPaint as PaintFinishId) &&
     unlockedPaints.includes(value.equippedPaint as PaintFinishId)
       ? (value.equippedPaint as PaintFinishId)
-      : 'midnight_blue';
+      : 'liquid_silver';
 
   const unlockedSpoilers: SpoilerStyleId[] = Array.isArray(value.unlockedSpoilers)
     ? Array.from(
@@ -116,6 +155,24 @@ function sanitizeSaveData(value: unknown): GameSaveData {
       ? (value.equippedRim as RimFinishId)
       : 'gunmetal';
 
+  const unlockedUnderglows: UnderglowId[] = Array.isArray(value.unlockedUnderglows)
+    ? Array.from(
+        new Set(
+          value.unlockedUnderglows.filter((id): id is UnderglowId =>
+            typeof id === 'string' && VALID_UNDERGLOWS.has(id as UnderglowId)
+          )
+        )
+      )
+    : ['none'];
+  if (!unlockedUnderglows.includes('none')) unlockedUnderglows.unshift('none');
+
+  const equippedUnderglow: UnderglowId =
+    typeof value.equippedUnderglow === 'string' &&
+    VALID_UNDERGLOWS.has(value.equippedUnderglow as UnderglowId) &&
+    unlockedUnderglows.includes(value.equippedUnderglow as UnderglowId)
+      ? (value.equippedUnderglow as UnderglowId)
+      : 'none';
+
   return {
     unlockedLevels,
     muted: value.muted === true,
@@ -134,6 +191,8 @@ function sanitizeSaveData(value: unknown): GameSaveData {
     equippedSpoiler,
     unlockedRims,
     equippedRim,
+    unlockedUnderglows,
+    equippedUnderglow,
     bestDriftCombo:
       typeof value.bestDriftCombo === 'number' && Number.isFinite(value.bestDriftCombo)
         ? Math.max(0, Math.floor(value.bestDriftCombo))
@@ -141,6 +200,35 @@ function sanitizeSaveData(value: unknown): GameSaveData {
     bestAirScore:
       typeof value.bestAirScore === 'number' && Number.isFinite(value.bestAirScore)
         ? Math.max(0, Math.floor(value.bestAirScore))
+        : 0,
+    timeOfDay: value.timeOfDay === 'night' ? 'night' : 'day',
+    language:
+      typeof value.language === 'string' && VALID_LANGS.has(value.language as LanguageCode)
+        ? (value.language as LanguageCode)
+        : 'en',
+    collectedStarIds: Array.isArray(value.collectedStarIds)
+      ? Array.from(
+          new Set(value.collectedStarIds.filter((s): s is string => typeof s === 'string'))
+        )
+      : [],
+    missionIndex:
+      typeof value.missionIndex === 'number' && Number.isFinite(value.missionIndex)
+        ? Math.max(0, Math.floor(value.missionIndex))
+        : 0,
+    missionProgress:
+      typeof value.missionProgress === 'number' && Number.isFinite(value.missionProgress)
+        ? Math.max(0, value.missionProgress)
+        : 0,
+    dailyStreak:
+      typeof value.dailyStreak === 'number' && Number.isFinite(value.dailyStreak)
+        ? Math.max(0, Math.floor(value.dailyStreak))
+        : 0,
+    lastLoginDay: typeof value.lastLoginDay === 'string' ? value.lastLoginDay : '',
+    firstRunDone: value.firstRunDone === true,
+    starRewardUnlocked: value.starRewardUnlocked === true,
+    nearMissBest:
+      typeof value.nearMissBest === 'number' && Number.isFinite(value.nearMissBest)
+        ? Math.max(0, Math.floor(value.nearMissBest))
         : 0,
   };
 }
@@ -230,7 +318,17 @@ export function notifyGameReady(): void {
   sendLifecycleMessage('game_ready');
 }
 
+export function setFirstRunCompletedFlag(done: boolean): void {
+  firstRunCompleted = done;
+}
+
 export function requestInterstitialAd(): void {
+  // First-run grace period + never stack an interstitial immediately after a rewarded video.
+  if (!firstRunCompleted) return;
+  if (skipNextInterstitial) {
+    skipNextInterstitial = false;
+    return;
+  }
   if (!bridge.advertisement.isInterstitialSupported) return;
   try {
     bridge.advertisement.showInterstitial('race_finished');
@@ -239,26 +337,115 @@ export function requestInterstitialAd(): void {
   }
 }
 
-export function requestRewardedAd(placement: string): Promise<boolean> {
+export function trackAnalyticsEvent(
+  eventName: string,
+  payload?: Record<string, string | number | boolean>
+): void {
+  try {
+    const analytics = (bridge as unknown as {
+      analytics?: { send?: (name: string, params?: Record<string, unknown>) => void };
+    }).analytics;
+    if (analytics && typeof analytics.send === 'function') {
+      analytics.send(eventName, { ...payload, game_version: version });
+    }
+  } catch {
+    // Analytics must never interrupt gameplay.
+  }
+}
+
+export async function checkAdBlockStatus(): Promise<boolean> {
+  try {
+    const ads = bridge.advertisement as unknown as {
+      checkAdBlock?: () => Promise<boolean>;
+    };
+    if (typeof ads.checkAdBlock === 'function') {
+      adBlockDetected = Boolean(await ads.checkAdBlock());
+      return adBlockDetected;
+    }
+  } catch {
+    // Ignore errors in unsupported hosts.
+  }
+  return adBlockDetected;
+}
+
+export function showBannerSafe(position: 'top' | 'bottom' = 'bottom'): void {
+  const ads = bridge.advertisement as unknown as {
+    isBannerSupported?: boolean;
+    showBanner?: (pos?: string, placement?: string) => void;
+  };
+  if (!ads.isBannerSupported || typeof ads.showBanner !== 'function') return;
+  const now = Date.now();
+  if (now - lastBannerShowMs < 90000 && lastBannerShowMs !== 0) return;
+  lastBannerShowMs = now;
+  try {
+    ads.showBanner(position, 'menu_banner');
+  } catch {
+    // Safe ignore.
+  }
+}
+
+export function hideBannerSafe(): void {
+  const ads = bridge.advertisement as unknown as {
+    isBannerSupported?: boolean;
+    hideBanner?: () => void;
+  };
+  if (!ads.isBannerSupported || typeof ads.hideBanner !== 'function') return;
+  try {
+    ads.hideBanner();
+  } catch {
+    // Safe ignore.
+  }
+}
+
+export function getBridgeLanguage(): string | undefined {
+  try {
+    return (bridge.platform as unknown as { language?: string }).language;
+  } catch {
+    return undefined;
+  }
+}
+
+export function requestRewardedAd(
+  placement: string,
+  callbacks?: { onOpened?: () => void; onClosed?: () => void }
+): Promise<boolean> {
   const ads = bridge.advertisement;
   const busy = (state: string) => state === 'loading' || state === 'opened';
-  if (!ads.isRewardedSupported || rewardedRequestActive ||
-    busy(ads.interstitialState) || busy(ads.rewardedState)) {
+  if (
+    !ads.isRewardedSupported ||
+    rewardedRequestActive ||
+    busy(ads.interstitialState) ||
+    busy(ads.rewardedState)
+  ) {
     return Promise.resolve(false);
   }
 
   rewardedRequestActive = true;
+  trackAnalyticsEvent('rewarded_ad_clicked', { placement });
 
   return new Promise((resolve) => {
+    let openedNotified = false;
     const finish = (watched: boolean) => {
+      if (!rewardedRequestActive) return;
       rewardedRequestActive = false;
       ads.off(bridge.EVENT_NAME.REWARDED_STATE_CHANGED, onState);
+      if (openedNotified) callbacks?.onClosed?.();
+      if (watched) {
+        skipNextInterstitial = true;
+        trackAnalyticsEvent('rewarded_ad_completed', { placement });
+      }
       resolve(watched);
     };
 
     const onState = (state: unknown) => {
-      if (state === 'rewarded') finish(true);
-      else if (state === 'closed' || state === 'failed') finish(false);
+      if (state === 'opened' && !openedNotified) {
+        openedNotified = true;
+        callbacks?.onOpened?.();
+      } else if (state === 'rewarded') {
+        finish(true);
+      } else if (state === 'closed' || state === 'failed') {
+        finish(false);
+      }
     };
 
     ads.on(bridge.EVENT_NAME.REWARDED_STATE_CHANGED, onState);

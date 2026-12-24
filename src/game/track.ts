@@ -77,6 +77,16 @@ export interface StuntSurfaceQuery {
   inBowl: boolean;
 }
 
+export interface CollectibleStar {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  mesh: THREE.Group;
+  collected: boolean;
+  baseY: number;
+}
+
 export class RacingTrack {
   public readonly levelConfig: LevelConfig;
   public readonly isArena: boolean;
@@ -98,7 +108,10 @@ export class RacingTrack {
   public readonly stuntRamps: StuntRamp[] = [];
   public readonly nitroPads: NitroPad[] = [];
   public readonly nitroRings: NitroRing[] = [];
+  public readonly collectibleStars: CollectibleStar[] = [];
   private bankBowl?: { cx: number; cz: number; innerR: number; outerR: number; maxH: number; startAng: number; endAng: number };
+  private nightEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; day: number; night: number }> = [];
+  private isNightMode = false;
 
   private readonly sampleCount = 1200;
   private disposables: Array<{ dispose: () => void }> = [];
@@ -648,6 +661,10 @@ export class RacingTrack {
       metalness: 0.1,
       side: THREE.DoubleSide,
     });
+    this.nightEmissiveMats.push(
+      { mat: signMatRight, day: 0.62, night: 2.3 },
+      { mat: signMatLeft, day: 0.62, night: 2.3 }
+    );
 
     const placeSignBoard = (sampleIdx: number, dir: 'left' | 'right') => {
       const s = this.samples[(sampleIdx + N) % N];
@@ -1227,8 +1244,27 @@ export class RacingTrack {
     return { surfaceY, onRamp, rampSlope, rampDirX, rampDirZ, inBowl };
   }
 
+  public setNightMode(isNight: boolean): void {
+    this.isNightMode = isNight;
+    for (let i = 0; i < this.nightEmissiveMats.length; i++) {
+      const entry = this.nightEmissiveMats[i];
+      entry.mat.emissiveIntensity = isNight ? entry.night : entry.day;
+    }
+  }
+
+  public applyCollectedStars(collectedIds: Set<string>): void {
+    for (let i = 0; i < this.collectibleStars.length; i++) {
+      const star = this.collectibleStars[i];
+      const isGot = collectedIds.has(star.id);
+      star.collected = isGot;
+      star.mesh.visible = !isGot;
+    }
+  }
+
   public updateStunts(dt: number, elapsedTime: number): void {
-    const pulse = 0.85 + Math.sin(elapsedTime * 5.2) * 0.28;
+    const basePulse = this.isNightMode ? 1.85 : 0.85;
+    const pulseAmp = this.isNightMode ? 0.55 : 0.28;
+    const pulse = basePulse + Math.sin(elapsedTime * 5.2) * pulseAmp;
     for (let i = 0; i < this.nitroPads.length; i++) {
       this.nitroPads[i].mat.emissiveIntensity = pulse;
     }
@@ -1244,6 +1280,12 @@ export class RacingTrack {
         ring.mesh.visible = true;
       }
       ring.mesh.rotation.z += dt * 1.45;
+    }
+    for (let i = 0; i < this.collectibleStars.length; i++) {
+      const star = this.collectibleStars[i];
+      if (star.collected) continue;
+      star.mesh.rotation.y += dt * 1.9;
+      star.mesh.position.y = star.baseY + Math.sin(elapsedTime * 2.8 + i * 0.9) * 0.48;
     }
   }
 
@@ -1467,6 +1509,10 @@ export class RacingTrack {
       mesh: ringGroup,
       cooldown: 0,
     });
+    this.nightEmissiveMats.push(
+      { mat: outerMat, day: 1.65, night: 2.9 },
+      { mat: innerMat, day: 1.5, night: 2.6 }
+    );
     this.disposables.push(outerGeo, innerGeo, outerMat, innerMat);
   }
 
@@ -1483,13 +1529,27 @@ export class RacingTrack {
       return true;
     };
 
-    // Place up to 5 Nitro Boost Pads + 2 off-line optional launch ramps
-    const targetFractions = [0.12, 0.28, 0.46, 0.65, 0.84];
+    // Place a guaranteed hero Nitro Boost Pad ~150m after start/finish for instant juice
+    const stepLen = this.totalLength / N;
+    const earlyIdx = (this.startFinishSampleIdx + Math.round(150 / Math.max(0.5, stepLen))) % N;
+    const earlySample = this.samples[earlyIdx];
+    this.addNitroPadMesh(
+      earlySample.point.x,
+      earlySample.point.y,
+      earlySample.point.z,
+      earlySample.heading,
+      4.4,
+      9.2,
+      true
+    );
+
+    // Place up to 5 Nitro Boost Pads + 2 smooth, low-angle launch ramps well before corners
+    const targetFractions = [0.11, 0.28, 0.48, 0.67, 0.85];
     let rampsPlaced = 0;
 
     for (let i = 0; i < targetFractions.length; i++) {
       let idx = Math.floor(targetFractions[i] * N);
-      // Scan nearby for cleanest straight section
+      // Scan nearby for cleanest straight section with clear landing runout
       let found = false;
       for (let shift = 0; shift < 90; shift += 6) {
         const testA = (idx + shift) % N;
@@ -1521,30 +1581,34 @@ export class RacingTrack {
       );
 
       if (rampsPlaced < 2 && (i === 0 || i === 2)) {
+        // Pull the launch ramp slightly earlier back on the straight so cars land well before the chevron corner
+        const backSamples = rampsPlaced === 0 ? 22 : 12;
+        const rampIdx = (idx - backSamples + N) % N;
+        const rs = this.samples[rampIdx];
         const rampSide = -side;
-        const rampOff = rampSide * Math.max(4.6, this.roadHalfWidth * 0.56);
-        const rx = s.point.x + s.right.x * rampOff;
-        const rz = s.point.z + s.right.z * rampOff;
+        const rampOff = rampSide * Math.max(3.6, this.roadHalfWidth * 0.42);
+        const rx = rs.point.x + rs.right.x * rampOff;
+        const rz = rs.point.z + rs.right.z * rampOff;
         this.addStuntRampMesh(
           rx,
-          s.point.y,
+          rs.point.y,
           rz,
-          s.heading,
-          4.8,
-          12.5,
-          2.6,
-          1.35,
+          rs.heading,
+          4.9,
+          14.5,
+          2.85,
+          1.32,
           rampsPlaced === 0 ? 0x38bdf8 : 0xf59e0b
         );
-        // Floating bonus Nitro ring above the jump arc
-        const dirX = Math.sin(s.heading);
-        const dirZ = Math.cos(s.heading);
+        // Floating bonus Nitro ring aligned with the higher heroic forward jump arc
+        const dirX = Math.sin(rs.heading);
+        const dirZ = Math.cos(rs.heading);
         this.addNitroRingMesh(
-          rx + dirX * 22,
-          s.point.y + 4.4,
-          rz + dirZ * 22,
-          s.heading,
-          3.9,
+          rx + dirX * 29,
+          rs.point.y + 4.35,
+          rz + dirZ * 29,
+          rs.heading,
+          4.2,
           rampsPlaced === 1
         );
         rampsPlaced++;
@@ -1685,26 +1749,26 @@ export class RacingTrack {
     this.group.add(bowlMesh);
 
     // 4. Steep curved Mega Launch Ramps + aligned Mid-Air Nitro Rings + Approach Boost Pads
-    // Center South->North Hero Mega Ramp
-    this.addStuntRampMesh(0, 0, 36, Math.PI, 13.5, 28, 10.5, 1.55, 0x38bdf8);
+    // Center South->North Hero Mega Ramp (bigger incline for heroic 2.5s-3.5s hang time!)
+    this.addStuntRampMesh(0, 0, 36, Math.PI, 13.5, 28, 12.6, 1.62, 0x38bdf8);
     this.addNitroPadMesh(0, 0, 52, Math.PI, 5.2, 10.0, false);
-    this.addNitroRingMesh(0, 14.5, -10, Math.PI, 5.0, false);
-    this.addNitroRingMesh(0, 11.2, -38, Math.PI, 4.6, true);
+    this.addNitroRingMesh(0, 17.5, -10, Math.PI, 5.4, false);
+    this.addNitroRingMesh(0, 13.8, -42, Math.PI, 5.0, true);
 
     // West Ramp facing East
-    this.addStuntRampMesh(-84, 0, -6, Math.PI / 2, 11.5, 24, 8.8, 1.48, 0xf59e0b);
+    this.addStuntRampMesh(-84, 0, -6, Math.PI / 2, 11.5, 24, 10.6, 1.56, 0xf59e0b);
     this.addNitroPadMesh(-104, 0, -6, Math.PI / 2, 4.8, 9.5, true);
-    this.addNitroRingMesh(-42, 12.2, -6, Math.PI / 2, 4.8, true);
+    this.addNitroRingMesh(-42, 14.8, -6, Math.PI / 2, 5.2, true);
 
     // East Ramp facing South
-    this.addStuntRampMesh(86, 0, 14, 0, 11.5, 24, 8.6, 1.48, 0x38bdf8);
+    this.addStuntRampMesh(86, 0, 14, 0, 11.5, 24, 10.4, 1.56, 0x38bdf8);
     this.addNitroPadMesh(86, 0, -8, 0, 4.8, 9.5, false);
-    this.addNitroRingMesh(86, 12.0, 56, 0, 4.8, false);
+    this.addNitroRingMesh(86, 14.6, 56, 0, 5.2, false);
 
     // South-West High-Speed Double-Kicker
-    this.addStuntRampMesh(-68, 0, 92, Math.PI * 0.75, 10.5, 22, 8.0, 1.45, 0xf59e0b);
+    this.addStuntRampMesh(-68, 0, 92, Math.PI * 0.75, 10.5, 22, 9.8, 1.52, 0xf59e0b);
     this.addNitroPadMesh(-82, 0, 106, Math.PI * 0.75, 4.6, 9.0, true);
-    this.addNitroRingMesh(-36, 10.8, 60, Math.PI * 0.75, 4.6, true);
+    this.addNitroRingMesh(-36, 13.2, 60, Math.PI * 0.75, 5.0, true);
 
     // Drift-Zone Perimeter Boost Pads & Bonus Low Jump Rings
     this.addNitroPadMesh(-26, 0, 26, Math.PI * 0.25, 4.2, 8.4, false);
@@ -1725,6 +1789,7 @@ export class RacingTrack {
       emissiveIntensity: 1.2,
       roughness: 0.2,
     });
+    this.nightEmissiveMats.push({ mat: stripMat, day: 1.2, night: 2.8 });
     const wallH = 2.1;
     const wallGeo = new THREE.BoxGeometry(size, wallH, 1.4);
     const glowGeo = new THREE.BoxGeometry(size, 0.22, 1.56);
@@ -1742,6 +1807,111 @@ export class RacingTrack {
       gl.position.set(wx, wallH + 0.06, wz);
       gl.rotation.y = rotY;
       this.group.add(gl);
+    }
+
+    // 5b. Figure-8 Crossover Highlight Lanes & Framing Arch (visual landmark without blocking hero ramp)
+    const fig8Mat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+      metalness: 0.4,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.nightEmissiveMats.push({ mat: fig8Mat, day: 0.75, night: 2.1 });
+    const fig8Pts = 64;
+    const loopR = 46;
+    for (const cx of [-loopR, loopR]) {
+      const loopGeo = new THREE.RingGeometry(loopR - 1.15, loopR + 1.15, fig8Pts);
+      loopGeo.rotateX(-Math.PI / 2);
+      const loopMesh = new THREE.Mesh(loopGeo, fig8Mat);
+      loopMesh.position.set(cx, 0.055, -52);
+      this.group.add(loopMesh);
+      this.disposables.push(loopGeo);
+    }
+    // Elevated Figure-8 Crossover Arch framing the north crossing (x=0, z=-52)
+    const archGeo = new THREE.TorusGeometry(21, 0.65, 10, 32, Math.PI);
+    const archMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.9,
+      roughness: 0.22,
+      metalness: 0.7,
+    });
+    this.nightEmissiveMats.push({ mat: archMat, day: 0.9, night: 2.4 });
+    const arch = new THREE.Mesh(archGeo, archMat);
+    arch.position.set(0, 0, -52);
+    arch.rotation.y = Math.PI / 4;
+    this.group.add(arch);
+    this.disposables.push(fig8Mat, archGeo, archMat);
+
+    // 5c. 12 Hidden Collectible Golden Stars across Arena ramps, bowl, crossover, and corners
+    const starShape = new THREE.Shape();
+    for (let p = 0; p < 10; p++) {
+      const r = p % 2 === 0 ? 1.55 : 0.68;
+      const a = (p / 10) * Math.PI * 2 - Math.PI / 2;
+      if (p === 0) starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    starShape.closePath();
+    const starGeo = new THREE.ExtrudeGeometry(starShape, {
+      depth: 0.48,
+      bevelEnabled: true,
+      bevelThickness: 0.14,
+      bevelSize: 0.1,
+      bevelSegments: 2,
+    });
+    starGeo.center();
+    const starMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.55,
+      metalness: 0.85,
+      roughness: 0.15,
+    });
+    const starGlowGeo = new THREE.TorusGeometry(2.15, 0.08, 8, 24);
+    const starGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.55,
+    });
+    this.nightEmissiveMats.push({ mat: starMat, day: 1.55, night: 2.8 });
+    this.disposables.push(starGeo, starMat, starGlowGeo, starGlowMat);
+
+    const starPositions: Array<[number, number, number]> = [
+      [0, 12.2, 16],       // Hero ramp crest
+      [0, 14.5, -10],      // Hero ramp mid-air ring 1
+      [0, 2.4, -52],       // Figure-8 crossover center
+      [-46, 2.4, -52],     // Figure-8 west loop center
+      [46, 2.4, -52],      // Figure-8 east loop center
+      [-70, 10.6, -6],     // West ramp crest
+      [86, 10.4, 28],      // East ramp crest
+      [-56, 9.8, 80],      // SW double kicker launch
+      [112, 8.8, -102],    // Banked stunt bowl high rim
+      [-118, 2.6, -118],   // NW corner hideout
+      [118, 2.6, 118],     // SE corner hideout
+      [-118, 2.6, 118],    // SW corner behind ramp
+    ];
+    for (let i = 0; i < starPositions.length; i++) {
+      const [sx, sy, sz] = starPositions[i];
+      const sg = new THREE.Group();
+      sg.position.set(sx, sy, sz);
+      const sm = new THREE.Mesh(starGeo, starMat);
+      const sr = new THREE.Mesh(starGlowGeo, starGlowMat);
+      sr.rotation.x = Math.PI / 2;
+      sg.add(sm, sr);
+      this.group.add(sg);
+      this.collectibleStars.push({
+        id: `4-${i}`,
+        x: sx,
+        y: sy,
+        z: sz,
+        mesh: sg,
+        collected: false,
+        baseY: sy,
+      });
     }
 
     // 6. Sunlit Ocean Below & Distant Coastal Skyline Spires in Golden-Hour Haze

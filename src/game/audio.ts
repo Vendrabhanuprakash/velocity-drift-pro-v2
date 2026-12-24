@@ -1,4 +1,4 @@
-﻿const AUDIO_FILES = {
+const AUDIO_FILES = {
   music: 'music',
   engine: 'engine',
   drift: 'drift',
@@ -119,6 +119,76 @@ export class RacingAudioEngine {
 
   public playBeep(highPitch: boolean): void {
     this.play('beep', 0.4, highPitch ? 1.3 : 1);
+  }
+
+  public playNearMissPing(combo = 1): void {
+    this.play('beep', 0.48, Math.min(2.2, 1.35 + combo * 0.08));
+  }
+
+  public playStarChime(): void {
+    this.play('beep', 0.55, 1.75);
+  }
+
+  public playRevPreview(): void {
+    this.play('beep', 0.22, 0.72);
+  }
+
+  public playBoltOnClick(): void {
+    if (!this.context || !this.master || this.muted || this.suspended) return;
+    if (this.context.state !== 'running') return;
+    const now = this.context.currentTime;
+
+    // 1. Crisp metallic wrench/latch transient
+    const clickOsc = this.context.createOscillator();
+    const clickGain = this.context.createGain();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(1480, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(420, now + 0.036);
+    clickGain.gain.setValueAtTime(0.001, now);
+    clickGain.gain.linearRampToValueAtTime(0.26, now + 0.003);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+    clickOsc.connect(clickGain).connect(this.master);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.055);
+
+    // 2. Subtle solid bolt-seat low click (~28ms later for tactile double-snap)
+    const seatOsc = this.context.createOscillator();
+    const seatGain = this.context.createGain();
+    seatOsc.type = 'sine';
+    seatOsc.frequency.setValueAtTime(340, now + 0.024);
+    seatOsc.frequency.exponentialRampToValueAtTime(110, now + 0.082);
+    seatGain.gain.setValueAtTime(0.001, now + 0.024);
+    seatGain.gain.linearRampToValueAtTime(0.32, now + 0.028);
+    seatGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    seatOsc.connect(seatGain).connect(this.master);
+    seatOsc.start(now + 0.024);
+    seatOsc.stop(now + 0.095);
+
+    // 3. Soft high-frequency socket ping
+    const pingOsc = this.context.createOscillator();
+    const pingGain = this.context.createGain();
+    pingOsc.type = 'sine';
+    pingOsc.frequency.setValueAtTime(2650, now + 0.025);
+    pingOsc.frequency.exponentialRampToValueAtTime(1820, now + 0.075);
+    pingGain.gain.setValueAtTime(0.001, now + 0.025);
+    pingGain.gain.linearRampToValueAtTime(0.08, now + 0.028);
+    pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    pingOsc.connect(pingGain).connect(this.master);
+    pingOsc.start(now + 0.025);
+    pingOsc.stop(now + 0.085);
+
+    clickOsc.onended = () => {
+      clickOsc.disconnect();
+      clickGain.disconnect();
+    };
+    seatOsc.onended = () => {
+      seatOsc.disconnect();
+      seatGain.disconnect();
+    };
+    pingOsc.onended = () => {
+      pingOsc.disconnect();
+      pingGain.disconnect();
+    };
   }
 
   public dispose(): void {

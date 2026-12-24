@@ -5,14 +5,23 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Coins,
   Flag,
+  Gift,
+  Globe,
   Lock,
   MapPin,
+  Moon,
   Pause,
   Play,
   RotateCcw,
+  Rotate3d,
+  ShieldAlert,
   Sparkles,
+  Star,
+  Sun,
+  Target,
   Trophy,
   Tv,
   Volume2,
@@ -21,18 +30,33 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  GameMode,
+  GarageFocusPart,
   HudTelemetry,
   InputState,
+  LanguageCode,
   LevelDifficulty,
   LevelId,
   PaintFinishId,
   RimFinishId,
   SpoilerStyleId,
+  TimeOfDay,
+  UnderglowId,
 } from '../types/racing';
 import { LEVEL_LIST } from '../game/levels';
-import { PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES } from '../game/garage';
+import {
+  computeCarStats,
+  PAINT_FINISHES,
+  RIM_FINISHES,
+  SPOILER_STYLES,
+  UNDERGLOW_COLORS,
+} from '../game/garage';
+import { getModeLabel, LANGUAGE_LABELS, TRANSLATIONS } from '../game/i18n';
+import { getDailyCrateReward, getMissionByIndex, getTodayKey } from '../game/missions';
 import { Minimap, MinimapHandle } from './Minimap';
 import { GameSaveData } from '../playgama';
+
+const GAME_MODES: GameMode[] = ['race', 'time_trial', 'trick', 'traffic', 'free_drive'];
 
 interface HudOverlayProps {
   telemetry: HudTelemetry;
@@ -44,6 +68,8 @@ interface HudOverlayProps {
   rewardAdClaimed: boolean;
   rewardAdLoading: boolean;
   rewardedAdsSupported: boolean;
+  startNitroReady: boolean;
+  trialLabel: string | null;
   touchControlsEnabled: boolean;
   trackOutline: {
     points: Array<{ x: number; z: number }>;
@@ -56,6 +82,14 @@ interface HudOverlayProps {
   onSelectOrBuyPaint: (id: PaintFinishId) => void;
   onSelectOrBuySpoiler: (id: SpoilerStyleId) => void;
   onSelectOrBuyRim: (id: RimFinishId) => void;
+  onSelectOrBuyUnderglow: (id: UnderglowId) => void;
+  onPreviewPaint: (id: PaintFinishId) => void;
+  onPreviewSpoiler: (id: SpoilerStyleId) => void;
+  onPreviewRim: (id: RimFinishId) => void;
+  onPreviewUnderglow: (id: UnderglowId) => void;
+  onRevertPreview: () => void;
+  onGarageFocus: (part: GarageFocusPart) => void;
+  onTrialGarageItem: (kind: 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => void;
   onGarageToggle: (open: boolean) => void;
   onFinishArena: () => void;
   onStartRace: () => void;
@@ -65,6 +99,15 @@ interface HudOverlayProps {
   onToggleTouchMode: () => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
+  onSetTimeOfDay: (timeOfDay: TimeOfDay) => void;
+  onSetGameMode: (mode: GameMode) => void;
+  onSetLanguage: (lang: LanguageCode) => void;
+  onClaimDailyCrate: () => void;
+  onWatchStartNitroAd: () => void;
+  onWatchReviveAd: () => void;
+  onDismissRevive: () => void;
+  onInstantReset: () => void;
+  onSlowMoHold: (active: boolean) => void;
   onWatchRewardedAd: () => void;
   onInputChange: (partial: Partial<InputState>) => void;
 }
@@ -115,6 +158,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   rewardAdClaimed,
   rewardAdLoading,
   rewardedAdsSupported,
+  startNitroReady,
+  trialLabel,
   touchControlsEnabled,
   trackOutline,
   minimapRef,
@@ -123,6 +168,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onSelectOrBuyPaint,
   onSelectOrBuySpoiler,
   onSelectOrBuyRim,
+  onSelectOrBuyUnderglow,
+  onPreviewPaint,
+  onPreviewSpoiler,
+  onPreviewRim,
+  onPreviewUnderglow,
+  onRevertPreview,
+  onGarageFocus,
+  onTrialGarageItem,
   onGarageToggle,
   onFinishArena,
   onStartRace,
@@ -132,32 +185,115 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onToggleTouchMode,
   onToggleCamera,
   onToggleMute,
+  onSetTimeOfDay,
+  onSetGameMode,
+  onSetLanguage,
+  onClaimDailyCrate,
+  onWatchStartNitroAd,
+  onWatchReviveAd,
+  onDismissRevive,
+  onInstantReset,
+  onSlowMoHold,
   onWatchRewardedAd,
   onInputChange,
 }) => {
   const isPlaying = telemetry.phase === 'racing' || telemetry.phase === 'countdown';
+  const t = TRANSLATIONS[saveData.language || 'en'];
+  const activeMission = getMissionByIndex(saveData.missionIndex ?? 0);
+  const todayKey = getTodayKey();
+  const canClaimDaily = saveData.lastLoginDay !== todayKey;
+  const nextCrateReward = getDailyCrateReward(canClaimDaily ? (saveData.dailyStreak ?? 0) + 1 : saveData.dailyStreak ?? 1);
+  const canFinishAnytime =
+    telemetry.isArena ||
+    telemetry.gameMode === 'free_drive' ||
+    telemetry.gameMode === 'traffic' ||
+    telemetry.gameMode === 'trick';
+  const isSoloHud =
+    telemetry.isArena ||
+    telemetry.gameMode === 'time_trial' ||
+    telemetry.gameMode === 'trick' ||
+    telemetry.gameMode === 'traffic' ||
+    telemetry.gameMode === 'free_drive';
 
   const oneHanded = touchControlsEnabled && saveData.oneHanded;
   const thumbPointer = React.useRef<number | null>(null);
   const [showDrivingTip, setShowDrivingTip] = React.useState(true);
   const [menuTab, setMenuTab] = React.useState<'circuits' | 'garage'>('circuits');
+  const [garageFocus, setGarageFocus] = React.useState<GarageFocusPart>('hero');
+  const [garagePartTab, setGaragePartTab] = React.useState<'paint' | 'spoiler' | 'rim' | 'underglow'>('paint');
+  const [previewedItem, setPreviewedItem] = React.useState<{
+    kind: 'paint' | 'spoiler' | 'rim' | 'underglow';
+    id: string;
+    name: string;
+    cost: number;
+  } | null>(null);
+
+  const focusPart = (part: GarageFocusPart) => {
+    setGarageFocus(part);
+    onGarageFocus(part);
+  };
+
+  const switchGaragePartTab = (tab: 'paint' | 'spoiler' | 'rim' | 'underglow') => {
+    if (previewedItem && previewedItem.kind !== tab) {
+      setPreviewedItem(null);
+      onRevertPreview();
+    }
+    setGaragePartTab(tab);
+    focusPart(tab);
+  };
 
   const switchMenuTab = (next: 'circuits' | 'garage') => {
     setMenuTab(next);
+    if (previewedItem) {
+      setPreviewedItem(null);
+      onRevertPreview();
+    }
+    setGaragePartTab('paint');
+    setGarageFocus('hero');
     onGarageToggle(next === 'garage');
   };
+
+  const activeSpoilerId: SpoilerStyleId =
+    previewedItem?.kind === 'spoiler' ? (previewedItem.id as SpoilerStyleId) : saveData.equippedSpoiler;
+  const activeRimId: RimFinishId =
+    previewedItem?.kind === 'rim' ? (previewedItem.id as RimFinishId) : saveData.equippedRim;
+  const carStats = computeCarStats(activeSpoilerId, activeRimId);
+  const unlockedUnderglows = saveData.unlockedUnderglows || ['none'];
+  const equippedUnderglow: UnderglowId = saveData.equippedUnderglow || 'none';
 
   React.useEffect(() => {
     if (telemetry.phase !== 'menu' && menuTab === 'garage') {
       setMenuTab('circuits');
+      setPreviewedItem(null);
       onGarageToggle(false);
     }
   }, [telemetry.phase, menuTab, onGarageToggle]);
 
   React.useEffect(() => {
-    if (!isPlaying) thumbPointer.current = null;
+    if (trialLabel) {
+      setPreviewedItem(null);
+    }
+  }, [trialLabel]);
+
+  React.useEffect(() => {
+    if (!isPlaying) {
+      thumbPointer.current = null;
+      return;
+    }
+    if (
+      inputState.accelerate ||
+      inputState.brake ||
+      inputState.steerLeft ||
+      inputState.steerRight ||
+      inputState.nitro
+    ) {
+      setShowDrivingTip(false);
+    }
+  }, [isPlaying, inputState.accelerate, inputState.brake, inputState.steerLeft, inputState.steerRight, inputState.nitro]);
+
+  React.useEffect(() => {
     if (!isPlaying || !showDrivingTip) return;
-    const timer = window.setTimeout(() => setShowDrivingTip(false), 8500);
+    const timer = window.setTimeout(() => setShowDrivingTip(false), 10000);
     return () => window.clearTimeout(timer);
   }, [isPlaying, showDrivingTip]);
 
@@ -190,17 +326,55 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     onPointerCancel: () => onInputChange({ [field]: false }),
   });
 
+  const cameraLabel =
+    telemetry.cameraMode === 'chase'
+      ? 'Chase'
+      : telemetry.cameraMode === 'hood' || telemetry.cameraMode === 'cockpit'
+        ? 'Hood'
+        : 'Far';
+
   const utilityButtons = (
     <div className="flex items-center gap-1 sm:gap-1.5">
+      {telemetry.phase === 'racing' && (
+        <>
+          <button
+            type="button"
+            onClick={onInstantReset}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-[11px] font-semibold text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Reset Car (R)"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span className="hidden sm:inline">{!touchControlsEnabled ? 'R' : 'Reset'}</span>
+          </button>
+          {(telemetry.isAirborne || telemetry.isDrifting || telemetry.slowMoActive) && (
+            <button
+              type="button"
+              onPointerDown={() => onSlowMoHold(true)}
+              onPointerUp={() => onSlowMoHold(false)}
+              onPointerLeave={() => onSlowMoHold(false)}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                telemetry.slowMoActive
+                  ? 'bg-cyan-500 border-cyan-200 text-slate-950'
+                  : 'bg-slate-950/85 border-cyan-400/40 text-cyan-300'
+              }`}
+              title="Slow-Mo (B)"
+            >
+              <Clock className="w-3 h-3" />
+              <span>{touchControlsEnabled ? 'Slow' : 'B'}</span>
+            </button>
+          )}
+        </>
+      )}
+
       <button
         type="button"
         onClick={onToggleCamera}
         className="flex items-center gap-1 sm:gap-1.5 px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-[11px] sm:text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        title={touchControlsEnabled ? 'Toggle Chase / Cockpit View' : 'Toggle Chase / Cockpit View (C)'}
+        title={touchControlsEnabled ? 'Cycle Camera View' : 'Cycle Camera View (C)'}
       >
         <Camera className="w-3.5 h-3.5 text-sky-400" />
         <span>
-          {telemetry.cameraMode === 'chase' ? 'Chase' : 'Cockpit'}
+          {cameraLabel}
           {!touchControlsEnabled && ' [C]'}
         </span>
       </button>
@@ -239,9 +413,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between game-hud">
-      {/* Nitro Speed-Lines Overlay */}
-      {telemetry.isBoosting && telemetry.phase === 'racing' && (
-        <div className="pointer-events-none fixed inset-0 z-0 nitro-speed-lines opacity-90" />
+      {/* High-Speed Radial Edge Lines (>250 KM/H or Nitro Boost) */}
+      {(telemetry.isBoosting || telemetry.speedKmh > 250) && telemetry.phase === 'racing' && (
+        <div
+          className={`pointer-events-none fixed inset-0 z-0 nitro-speed-lines ${
+            telemetry.isBoosting ? 'opacity-95' : 'opacity-60'
+          }`}
+        />
       )}
 
       {/* Top Wrapper: Standings/Lap + Circuit Radar/Utilities, with Dynamic Alerts flowing cleanly below */}
@@ -250,11 +428,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <div className="race-header relative flex w-full min-w-0 items-start justify-between gap-2 sm:gap-4">
             {/* Top-Left: Position/Lap (or Arena Stunt Clock & Live Combos) */}
             <div className="race-stats flex min-w-0 flex-1 sm:flex-initial flex-col gap-1 sm:gap-2 scale-[0.84] min-[420px]:scale-[0.9] sm:scale-100 origin-top-left">
-              {telemetry.isArena ? (
+              {telemetry.isArena || telemetry.gameMode === 'trick' ? (
                 <div className="flex items-stretch gap-1.5 sm:gap-3">
                   <div className="bg-slate-950/85 border border-cyan-400/40 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center shrink-0">
                     <span className="text-[9px] sm:text-[10px] font-bold tracking-wider text-cyan-400">
-                      STUNT RUN
+                      {telemetry.gameMode === 'trick' ? 'TRICK RUN' : 'STUNT RUN'}
                     </span>
                     <span className="font-display text-lg sm:text-3xl font-bold text-white leading-none font-mono-hud">
                       {formatClock(telemetry.arenaTimeRemainingMs)}
@@ -262,10 +440,33 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
                   <div className="bg-slate-950/85 border border-white/15 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center min-w-0">
                     <span className="text-[9px] sm:text-[11px] font-medium text-slate-400 truncate max-w-[116px] sm:max-w-none">
-                      Air + Drift
+                      {telemetry.gameMode === 'trick'
+                        ? `Target ${telemetry.trickTargetScore.toLocaleString()}`
+                        : 'Air + Drift'}
                     </span>
                     <span className="font-display text-base sm:text-2xl font-bold text-amber-300 leading-none font-mono-hud">
-                      {(telemetry.airScore + telemetry.driftScore).toLocaleString()}
+                      {(telemetry.airScore + telemetry.driftScore + telemetry.nearMissScore).toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              ) : isSoloHud ? (
+                <div className="flex items-stretch gap-1.5 sm:gap-3">
+                  <div className="bg-slate-950/85 border border-amber-400/40 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center shrink-0">
+                    <span className="text-[9px] sm:text-[10px] font-bold tracking-wider text-amber-300 uppercase">
+                      {getModeLabel(telemetry.gameMode, t)}
+                    </span>
+                    <span className="font-display text-base sm:text-2xl font-bold text-white leading-none font-mono-hud">
+                      {telemetry.gameMode === 'traffic'
+                        ? `${telemetry.nearMissCount} Miss`
+                        : `${formatMs(telemetry.totalTimeMs)}`}
+                    </span>
+                  </div>
+                  <div className="bg-slate-950/85 border border-white/15 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center min-w-0">
+                    <span className="text-[9px] sm:text-[11px] font-medium text-slate-400 truncate max-w-[104px] sm:max-w-none">
+                      {telemetry.levelName}
+                    </span>
+                    <span className="font-display text-base sm:text-2xl font-bold text-sky-300 leading-none font-mono-hud">
+                      {(telemetry.driftScore + telemetry.airScore + telemetry.nearMissScore).toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -296,13 +497,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               )}
 
               <div className="bg-slate-950/80 border border-white/10 rounded-xl px-2 py-1 sm:px-3.5 sm:py-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 sm:gap-4 text-[10px] sm:text-xs text-slate-300 font-mono-hud max-w-full">
-                {!telemetry.isArena && (
+                {!telemetry.isArena && telemetry.gameMode !== 'trick' && (
                   <div className="whitespace-nowrap">
                     <span className="text-slate-400 mr-1 sm:mr-1.5">Time</span>
                     <span className="text-white font-bold">{formatMs(telemetry.lapTimeMs)}</span>
                   </div>
                 )}
-                {telemetry.bestLapMs !== null && !telemetry.isArena && (
+                {telemetry.bestLapMs !== null && !isSoloHud && (
                   <div className="whitespace-nowrap">
                     <span className="text-slate-400 mr-1 sm:mr-1.5">Best</span>
                     <span className="text-emerald-400 font-bold">{formatMs(telemetry.bestLapMs)}</span>
@@ -310,35 +511,70 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 )}
                 {telemetry.driftScore > 0 && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1 sm:mr-1.5">Drift</span>
+                    <span className="text-slate-400 mr-1">Drift</span>
                     <span className="text-amber-400 font-bold">{telemetry.driftScore}</span>
                   </div>
                 )}
                 {telemetry.airScore > 0 && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1 sm:mr-1.5">Air</span>
+                    <span className="text-slate-400 mr-1">Air</span>
                     <span className="text-cyan-400 font-bold">{telemetry.airScore}</span>
                   </div>
                 )}
-                {telemetry.currentCombo > 1 && (
+                {telemetry.nearMissCount > 0 && (
                   <div className="whitespace-nowrap">
-                    <span className="text-amber-300 font-bold">x{telemetry.currentCombo}</span>
+                    <span className="text-slate-400 mr-1">{t.nearMisses}</span>
+                    <span className="text-emerald-300 font-bold">{telemetry.nearMissCount}</span>
                   </div>
                 )}
                 {telemetry.isArena && (
-                  <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1">Rings</span>
-                    <span className="text-cyan-300 font-bold">{telemetry.ringsCollected}</span>
+                  <div className="whitespace-nowrap flex items-center gap-1 text-amber-300 font-bold">
+                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                    <span>{telemetry.starsCollected}/{telemetry.totalStars}</span>
+                  </div>
+                )}
+                {telemetry.damageStage > 0 && (
+                  <div className={`whitespace-nowrap font-bold ${telemetry.damageStage >= 2 ? 'text-rose-400' : 'text-amber-300'}`}>
+                    DMG {telemetry.damageStage}/3
                   </div>
                 )}
               </div>
-              {telemetry.isArena && telemetry.phase === 'racing' && (
+
+              {/* Unified x1→x10 Combo Decay Bar */}
+              {telemetry.currentCombo > 1 && telemetry.comboTimerRatio > 0 && (
+                <div className="self-start bg-slate-950/85 border border-amber-400/50 rounded-lg px-2.5 py-1 flex items-center gap-2 shadow-md">
+                  <span className="font-display text-xs sm:text-sm font-bold text-amber-300 font-mono-hud">
+                    x{telemetry.currentCombo}
+                  </span>
+                  <div className="w-16 sm:w-24 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-400 to-rose-400 origin-left"
+                      style={{ transform: `scaleX(${telemetry.comboTimerRatio})` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Compact Active Mission Badge */}
+              {activeMission && telemetry.phase === 'racing' && (
+                <div className="self-start bg-slate-950/80 border border-sky-400/35 rounded-lg px-2.5 py-1 flex items-center gap-2 text-[10px] sm:text-[11px]">
+                  <Target className="w-3 h-3 text-sky-400 shrink-0" />
+                  <span className="text-slate-200 font-semibold truncate max-w-[165px]">
+                    {activeMission.label}
+                  </span>
+                  <span className="font-mono-hud text-amber-300 font-bold shrink-0">
+                    +{activeMission.rewardCredits} CR
+                  </span>
+                </div>
+              )}
+
+              {canFinishAnytime && telemetry.phase === 'racing' && (
                 <button
                   type="button"
                   onClick={onFinishArena}
                   className="pointer-events-auto self-start rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] sm:text-xs px-3 py-1 transition-colors cursor-pointer shadow-md"
                 >
-                  Finish & Bank Score
+                  {t.bankAndExit}
                 </button>
               )}
             </div>
@@ -417,253 +653,305 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               Powerslide Drift{telemetry.currentCombo > 1 ? ` x${telemetry.currentCombo}` : ''} · Charging Nitro
             </div>
           )}
+
+          {/* Optional Once-Per-Run Repair & Keep Combo Card */}
+          {telemetry.phase === 'racing' && telemetry.showReviveCard && telemetry.reviveAvailable && (
+            <div className="pointer-events-auto mt-2 bg-slate-950/95 border border-rose-500/75 rounded-2xl px-5 py-3.5 shadow-2xl flex flex-col items-center gap-2.5">
+              <div className="flex items-center gap-2 text-rose-400 font-display text-base font-bold">
+                <ShieldAlert className="w-5 h-5" />
+                <span>{t.repairTitle}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {rewardedAdsSupported && (
+                  <button
+                    type="button"
+                    disabled={rewardAdLoading}
+                    onClick={onWatchReviveAd}
+                    className="rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs sm:text-sm px-4 py-2 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Tv className="w-4 h-4" />
+                    <span>{t.repairBtn}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onDismissRevive}
+                  className="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs px-3 py-2 cursor-pointer"
+                >
+                  {t.skipBtn}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Menu Overlay: 4-Map Selector + Live 3D Supercar Garage Customizer */}
-      {telemetry.phase === 'menu' && (
-        <div
-          className={`pointer-events-auto fixed inset-0 z-0 flex menu-shell p-3 sm:p-4 ${
-            menuTab === 'garage'
-              ? 'items-end justify-center bg-transparent'
-              : 'items-center justify-center bg-slate-950/40'
-          }`}
-        >
-          <div
-            className={`game-panel w-full overflow-y-auto overscroll-contain bg-slate-950/92 border border-white/15 rounded-2xl p-4 sm:p-6 shadow-2xl ${
-              menuTab === 'garage'
-                ? 'max-w-3xl max-h-[54dvh]'
-                : 'max-w-4xl max-h-[calc(100dvh-2rem)]'
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3 mb-2">
-              <div className="flex items-center gap-2">
-                <h1 className="text-xs font-semibold tracking-wider text-sky-400">Velocity Drift Pro</h1>
-                <span className="text-slate-600">·</span>
-                <div className="flex items-center gap-1 text-xs font-mono-hud text-amber-300 font-bold">
-                  <Coins className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{saveData.coins.toLocaleString()} CR</span>
-                </div>
-              </div>
-              {utilityButtons}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
-              <div className="flex items-center gap-1.5 bg-slate-900/90 border border-white/10 rounded-xl p-1">
+      {/* Menu Overlay: 4-Map Selector OR Unobstructed 3D Car Showroom Garage */}
+      {telemetry.phase === 'menu' && menuTab === 'garage' && (
+        <div className="pointer-events-none fixed inset-0 z-0 flex flex-col justify-end lg:flex-row lg:items-stretch lg:justify-end">
+          {/* Unobstructed Left/Top Showroom Area: Header, Orbit Hint & Live Stat Bars */}
+          <div className="pointer-events-none fixed left-0 top-0 right-0 lg:right-[364px] bottom-[42dvh] lg:bottom-0 flex flex-col justify-between p-3 sm:p-4 lg:p-5">
+            {/* Top-left floating compact showroom header */}
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 shadow-xl">
                 <button
                   type="button"
                   onClick={() => switchMenuTab('circuits')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                    menuTab === 'circuits'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
+                  className="flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/10 px-2.5 py-1 text-[11px] font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  Tracks & Stunt Arena
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>{t.tracksTab}</span>
                 </button>
+                <span className="font-display text-sm font-bold tracking-wide text-white hidden sm:inline">
+                  Velocity Drift Pro
+                </span>
+                <div className="flex items-center gap-1 text-xs font-mono-hud text-amber-300 font-bold whitespace-nowrap">
+                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{saveData.coins.toLocaleString()} CR</span>
+                </div>
                 <button
                   type="button"
-                  onClick={() => switchMenuTab('garage')}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    menuTab === 'garage'
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
+                  onClick={() => onSetTimeOfDay(telemetry.timeOfDay === 'day' ? 'night' : 'day')}
+                  className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    telemetry.timeOfDay === 'night'
+                      ? 'bg-indigo-950/90 border-indigo-400/70 text-indigo-200'
+                      : 'bg-amber-500/20 border-amber-400/60 text-amber-200'
                   }`}
                 >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>Garage</span>
+                  {telemetry.timeOfDay === 'night' ? (
+                    <Moon className="w-3 h-3 text-indigo-300" />
+                  ) : (
+                    <Sun className="w-3 h-3 text-amber-300" />
+                  )}
+                  <span>{telemetry.timeOfDay === 'night' ? t.night : t.day}</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 text-xs font-mono-hud text-slate-200">
-                <div className="flex items-center gap-1">
-                  <Trophy className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="text-slate-400">Best</span>
-                  <span className="font-bold text-white">{saveData.bestScore.toLocaleString()}</span>
-                </div>
-                {saveData.bestDriftCombo > 1 && (
-                  <div className="text-amber-300 font-bold">
-                    Combo x{saveData.bestDriftCombo}
-                  </div>
-                )}
+              {/* Compact showroom camera angle helper / drag hint */}
+              <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-slate-950/82 border border-white/12 px-2.5 py-1.5 text-[11px] text-slate-300 shadow-lg">
+                <Rotate3d className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="hidden sm:inline whitespace-nowrap">Drag to orbit</span>
+                <button
+                  type="button"
+                  onClick={() => focusPart('hero')}
+                  className={`ml-0.5 rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    garageFocus === 'hero'
+                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
+                      : 'bg-slate-800/80 text-slate-300 hover:text-white border border-white/10'
+                  }`}
+                >
+                  Reset View
+                </button>
               </div>
             </div>
 
-            {menuTab === 'circuits' ? (
-              <>
+            {/* Bottom-left (desktop vertical card) / compact horizontal 3-col strip (portrait) */}
+            <div className="pointer-events-none flex items-end justify-between gap-2">
+              <div className="w-full max-w-full sm:max-w-[340px] lg:max-w-[235px] rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 lg:py-2.5 shadow-xl">
+                <div className="hidden lg:flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                  <span>Showroom Specs</span>
+                  {previewedItem && (previewedItem.kind === 'spoiler' || previewedItem.kind === 'rim') && (
+                    <span className="text-cyan-300">Preview</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2.5 lg:grid-cols-1 lg:gap-2">
+                  {(
+                    [
+                      { label: 'Top Speed', value: carStats.topSpeed, barClass: 'bg-sky-400' },
+                      { label: 'Drift Grip', value: carStats.driftGrip, barClass: 'bg-amber-400' },
+                      { label: 'Nitro Boost', value: carStats.nitroBoost, barClass: 'bg-cyan-300' },
+                    ] as const
+                  ).map((stat) => (
+                    <div key={stat.label} className="space-y-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1 text-[10px] lg:text-[11px] leading-none">
+                        <span className="font-semibold text-slate-200 truncate">{stat.label}</span>
+                        <span className="font-mono-hud tabular-nums font-bold text-white shrink-0">{stat.value}</span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full w-full origin-left transition-transform duration-300 ease-out ${stat.barClass}`}
+                          style={{ transform: `scaleX(${Math.max(0.05, stat.value / 100)})` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {trialLabel && (
+                <div className="hidden sm:flex items-center gap-1.5 rounded-xl bg-cyan-950/90 border border-cyan-400/50 px-3 py-1.5 text-[11px] font-bold text-cyan-200 shadow-lg whitespace-nowrap">
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>1-Race Trial: {trialLabel}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right-Docked Desktop Customization Panel / Compact Portrait Bottom Drawer */}
+          <aside className="pointer-events-auto flex w-full max-h-[42dvh] flex-col rounded-t-2xl border border-b-0 border-white/15 bg-slate-950/92 shadow-2xl lg:h-full lg:max-h-full lg:w-[364px] lg:rounded-none lg:rounded-l-2xl lg:border-y-0 lg:border-r-0">
+            {/* Compact drawer header & camera focus tabs */}
+            <div className="shrink-0 border-b border-white/10 px-3.5 pt-2.5 pb-2.5 lg:px-4 lg:pt-4">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5 bg-slate-900/90 border border-white/10 rounded-xl p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => switchMenuTab('circuits')}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {t.tracksTab}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMenuTab('garage')}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Wrench className="w-3 h-3" />
+                    <span>{t.garageTab}</span>
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={onStartRace}
-                  className="mb-4 w-full py-3.5 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
+                  onClick={onToggleMute}
+                  className="flex items-center justify-center p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-white transition-colors cursor-pointer"
+                  aria-label={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
                 >
-                  {telemetry.levelId === 4
-                    ? `Launch Stunt Arena: ${telemetry.levelName}`
-                    : `Start Level ${telemetry.levelId}: ${telemetry.levelName}`}
+                  {telemetry.audioMuted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
                 </button>
+              </div>
 
-                {/* 4 Selectable Map Cards (3 Circuits + Skyline Mega Ramp Arena) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-                  {LEVEL_LIST.map((lvl) => {
-                    const isUnlocked = saveData.unlockedLevels.includes(lvl.id);
-                    const selected = telemetry.levelId === lvl.id && isUnlocked;
-                    const unlockCost = LEVEL_UNLOCK_COST[lvl.id];
-                    const canAffordUnlock = !isUnlocked && saveData.coins >= unlockCost;
+              {/* Clean Build-A-Car Style Part-Tab Bar (PAINT, WING, RIMS, GLOW) */}
+              <div className="grid grid-cols-4 gap-1.5" role="tablist" aria-label="Garage part categories">
+                {(
+                  [
+                    { id: 'paint', label: 'PAINT' },
+                    { id: 'spoiler', label: 'WING' },
+                    { id: 'rim', label: 'RIMS' },
+                    { id: 'underglow', label: 'GLOW' },
+                  ] as const
+                ).map((tab) => {
+                  const active = garagePartTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => switchGaragePartTab(tab.id)}
+                      className={`rounded-xl py-2 text-[11px] font-black tracking-wider border transition-all cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-amber-400 border-amber-300 text-slate-950 shadow-md'
+                          : 'bg-slate-900/85 border-white/12 text-slate-300 hover:text-white hover:border-white/30'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-                    return (
-                      <div
-                        key={lvl.id}
-                        className={`rounded-xl p-3.5 border transition-colors flex flex-col justify-between ${
-                          selected
-                            ? lvl.isArena
-                              ? 'bg-cyan-950/70 border-cyan-400 text-white shadow-md'
-                              : 'bg-sky-950/65 border-sky-400 text-white shadow-md'
-                            : isUnlocked
-                            ? 'bg-slate-900/75 border-white/10 text-slate-300 hover:bg-slate-900 hover:border-white/25'
-                            : 'bg-slate-900/50 border-white/10 text-slate-400'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          disabled={!isUnlocked}
-                          onClick={() => isUnlocked && onSelectLevel(lvl.id)}
-                          className={`text-left w-full flex-1 flex flex-col justify-between ${
-                            isUnlocked ? 'cursor-pointer' : 'cursor-default'
-                          }`}
-                        >
-                          <div>
-                            <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-                              <span className="font-mono-hud text-slate-400 flex items-center gap-1">
-                                {!isUnlocked && <Lock className="w-3 h-3 text-amber-400" />}
-                                {lvl.isArena ? 'Arena' : `Level ${lvl.id}`}
-                              </span>
-                              <span className={`font-semibold ${DIFFICULTY_TEXT_COLOR[lvl.difficulty]}`}>
-                                {lvl.difficulty}
-                              </span>
-                            </div>
-                            <div className="font-display text-base font-bold text-white leading-snug mb-1">
-                              {lvl.name}
-                            </div>
-                            <div className="text-[11px] font-medium text-sky-300 mb-1.5">
-                              {lvl.subtitle}
-                            </div>
-                          </div>
-                          <p className="text-[11px] text-slate-400 leading-relaxed">
-                            {lvl.description}
-                          </p>
-                        </button>
-
-                        {!isUnlocked && (
-                          <div className="mt-2.5 pt-2 border-t border-white/10">
-                            {canAffordUnlock ? (
-                              <button
-                                type="button"
-                                onClick={() => onUnlockLevelWithCoins(lvl.id)}
-                                className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                              >
-                                <Coins className="w-3.5 h-3.5" />
-                                <span>Unlock ({unlockCost} CR)</span>
-                              </button>
-                            ) : (
-                              <div className="text-[11px] text-slate-400 font-medium text-center">
-                                Finish Level {lvl.id - 1} or {unlockCost} CR
-                              </div>
-                            )}
-                          </div>
-                        )}
+            {/* Active Category Items (zero clutter, immediate 3D bolt-on swap) */}
+            <div className="flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-3 lg:px-4">
+              {/* Try-Before-You-Buy Live Preview Action Card for locked WING / RIMS / GLOW */}
+              {previewedItem && previewedItem.kind !== 'paint' && (
+                <div className="flex flex-col gap-2 bg-cyan-950/80 border border-cyan-400/55 rounded-xl px-3 py-2.5 text-xs shadow-lg">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                        Live Preview
                       </div>
-                    );
-                  })}
+                      <div className="text-white font-bold truncate">
+                        {previewedItem.name}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewedItem(null);
+                        onRevertPreview();
+                      }}
+                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-900/90 border border-white/15 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                    >
+                      Revert
+                    </button>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      disabled={saveData.coins < previewedItem.cost}
+                      onClick={() => {
+                        if (previewedItem.kind === 'spoiler') onSelectOrBuySpoiler(previewedItem.id as SpoilerStyleId);
+                        else if (previewedItem.kind === 'rim') onSelectOrBuyRim(previewedItem.id as RimFinishId);
+                        else onSelectOrBuyUnderglow(previewedItem.id as UnderglowId);
+                        setPreviewedItem(null);
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg font-extrabold text-[11px] flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                        saveData.coins >= previewedItem.cost
+                          ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
+                          : 'bg-slate-800/80 border border-white/10 text-slate-400 cursor-not-allowed'
+                      }`}
+                    >
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>Unlock — {previewedItem.cost} CR</span>
+                    </button>
+                    {rewardedAdsSupported && (
+                      <button
+                        type="button"
+                        disabled={rewardAdLoading}
+                        onClick={() => onTrialGarageItem(previewedItem.kind, previewedItem.id)}
+                        className="w-full px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Tv className="w-3.5 h-3.5 shrink-0" />
+                        <span>Watch Ad — Free 1-Race Trial</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+              )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-slate-300 bg-slate-900/80 border border-white/10 rounded-xl p-3 mb-4">
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">Steer</span>
-                    <span className="font-semibold text-white">
-                      {oneHanded ? 'Slide left or right' : touchControlsEnabled ? 'Left / right buttons' : 'A / D or arrows'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">
-                      {touchControlsEnabled ? 'Accelerate / brake' : 'Gas / brake'}
-                    </span>
-                    <span className="font-semibold text-white">
-                      {oneHanded ? 'Hold to drive, slide down to brake' : touchControlsEnabled ? 'Hold the pedals' : 'W / S or up / down'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">Drift / Stunts</span>
-                    <span className="font-semibold text-white">
-                      {oneHanded ? 'Slide down and steer' : 'Steer + brake · Hit ramps!'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">
-                      {touchControlsEnabled ? 'Nitro' : 'Nitro / camera'}
-                    </span>
-                    <span className="font-semibold text-white">
-                      {oneHanded ? 'Slide up' : touchControlsEnabled ? 'Hold Nitro' : 'Spacebar / C'}
-                    </span>
-                  </div>
-                </div>
-
-                {touchControlsEnabled && (
-                  <button type="button" onClick={onToggleTouchMode}
-                    className="mb-3 rounded-lg border border-white/20 px-3 py-2 text-xs text-slate-200">
-                    Controls · {oneHanded ? 'One thumb' : 'Separate buttons'}
-                  </button>
-                )}
-                <details className="text-xs text-slate-300">
-                  <summary className="cursor-pointer">Credits and licences</summary>
-                  <p className="mt-2">Cipher by Kevin MacLeod (incompetech.com), Creative Commons Attribution 4.0 (creativecommons.org/licenses/by/4.0/).</p>
-                  <p>Engine by domasx2, tire by Tom Haigh (audible-edge), loop edited by qubodup (CC BY 3.0), and effects by Kenney. See the bundled audio credits for sources.</p>
-                  <p className="mt-1">Uses Playgama Bridge 2.5.2 under LGPL-3.0-or-later.</p>
-                  <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-NOTICE.txt'}
-                    className="underline">Bridge licence and replacement instructions</a>
-                  <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-2.5.2-source.zip'}
-                    className="ml-2 underline">Bridge source ZIP</a>
-                </details>
-              </>
-            ) : (
-              <div className="space-y-4">
-                {/* 8 Paint Finishes */}
+              {/* PAINT Tab — Always free to equip immediately */}
+              {garagePartTab === 'paint' && (
                 <div>
-                  <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase mb-2">
-                    Paint Finishes
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
+                      Body Paint
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-400">
+                      All Free
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-2 gap-1.5">
                     {PAINT_FINISHES.map((p) => {
-                      const unlocked = saveData.unlockedPaints.includes(p.id);
                       const equipped = saveData.equippedPaint === p.id;
-                      const canBuy = !unlocked && saveData.coins >= p.cost;
                       return (
                         <button
                           key={p.id}
                           type="button"
-                          onClick={() => onSelectOrBuyPaint(p.id)}
-                          disabled={!unlocked && !canBuy}
-                          className={`rounded-xl px-2.5 py-2 border text-left flex items-center gap-2 transition-colors ${
+                          onClick={() => {
+                            focusPart('paint');
+                            setPreviewedItem(null);
+                            onSelectOrBuyPaint(p.id);
+                          }}
+                          className={`rounded-xl px-2.5 py-2.5 border text-left flex items-center gap-2 transition-all active:scale-[0.97] cursor-pointer ${
                             equipped
-                              ? 'bg-sky-950/80 border-sky-400 text-white cursor-pointer'
-                              : unlocked
-                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/35 cursor-pointer'
-                              : canBuy
-                              ? 'bg-slate-900/70 border-amber-400/50 text-amber-200 hover:bg-amber-950/40 cursor-pointer'
-                              : 'bg-slate-900/40 border-white/10 text-slate-500 cursor-default'
+                              ? 'bg-sky-950/90 border-sky-400 text-white shadow-md'
+                              : 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
                           }`}
                         >
                           <span
-                            className="w-5 h-5 rounded-full border border-white/35 shrink-0"
+                            className="w-6 h-6 rounded-full border border-white/45 shrink-0 shadow-inner"
                             style={{ backgroundColor: p.swatchHex }}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="text-[11px] font-semibold truncate">{p.name}</div>
                             <div className="text-[10px] font-mono-hud flex items-center gap-1">
                               {equipped ? (
-                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> Equipped</span>
-                              ) : unlocked ? (
-                                <span className="text-slate-400">Owned</span>
+                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
                               ) : (
-                                <span className={canBuy ? 'text-amber-300' : 'text-slate-500'}>{p.cost} CR</span>
+                                <span className="text-emerald-400">Free</span>
                               )}
                             </div>
                           </div>
@@ -672,98 +960,499 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     })}
                   </div>
                 </div>
+              )}
 
-                {/* 3 Rear Spoiler Styles + 3 Alloy Rim Finishes */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase mb-2">
+              {/* WING Tab — Rear Spoiler Styles with live try-before-you-buy swap */}
+              {garagePartTab === 'spoiler' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
                       Rear Spoiler
-                    </div>
-                    <div className="space-y-1.5">
-                      {SPOILER_STYLES.map((s) => {
-                        const unlocked = saveData.unlockedSpoilers.includes(s.id);
-                        const equipped = saveData.equippedSpoiler === s.id;
-                        const canBuy = !unlocked && saveData.coins >= s.cost;
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => onSelectOrBuySpoiler(s.id)}
-                            disabled={!unlocked && !canBuy}
-                            className={`w-full rounded-xl px-3 py-2 border flex items-center justify-between text-left transition-colors ${
-                              equipped
-                                ? 'bg-sky-950/80 border-sky-400 text-white cursor-pointer'
-                                : unlocked
-                                ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/35 cursor-pointer'
-                                : canBuy
-                                ? 'bg-slate-900/70 border-amber-400/50 text-amber-200 hover:bg-amber-950/40 cursor-pointer'
-                                : 'bg-slate-900/40 border-white/10 text-slate-500 cursor-default'
-                            }`}
-                          >
-                            <div>
-                              <div className="text-xs font-semibold">{s.name}</div>
-                              <div className="text-[10px] text-slate-400">{s.subtitle}</div>
-                            </div>
-                            <span className="text-[10px] font-mono-hud font-bold shrink-0">
-                              {equipped ? 'Equipped' : unlocked ? 'Owned' : `${s.cost} CR`}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Tap to try live</span>
                   </div>
-
-                  <div>
-                    <div className="text-[11px] font-bold tracking-wider text-slate-400 uppercase mb-2">
-                      Alloy Rims
-                    </div>
-                    <div className="space-y-1.5">
-                      {RIM_FINISHES.map((r) => {
-                        const unlocked = saveData.unlockedRims.includes(r.id);
-                        const equipped = saveData.equippedRim === r.id;
-                        const canBuy = !unlocked && saveData.coins >= r.cost;
-                        return (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onClick={() => onSelectOrBuyRim(r.id)}
-                            disabled={!unlocked && !canBuy}
-                            className={`w-full rounded-xl px-3 py-2 border flex items-center justify-between text-left transition-colors ${
-                              equipped
-                                ? 'bg-sky-950/80 border-sky-400 text-white cursor-pointer'
-                                : unlocked
-                                ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/35 cursor-pointer'
-                                : canBuy
-                                ? 'bg-slate-900/70 border-amber-400/50 text-amber-200 hover:bg-amber-950/40 cursor-pointer'
-                                : 'bg-slate-900/40 border-white/10 text-slate-500 cursor-default'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5">
-                              <span
-                                className="w-5 h-5 rounded-full border border-white/40 shrink-0"
-                                style={{ backgroundColor: r.swatchHex }}
-                              />
-                              <span className="text-xs font-semibold">{r.name}</span>
-                            </div>
-                            <span className="text-[10px] font-mono-hud font-bold shrink-0">
-                              {equipped ? 'Equipped' : unlocked ? 'Owned' : `${r.cost} CR`}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="space-y-2">
+                    {SPOILER_STYLES.map((s) => {
+                      const unlocked = saveData.unlockedSpoilers.includes(s.id);
+                      const equipped = saveData.equippedSpoiler === s.id;
+                      const isPreview = previewedItem?.kind === 'spoiler' && previewedItem.id === s.id;
+                      const canBuy = !unlocked && saveData.coins >= s.cost;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            focusPart('spoiler');
+                            if (unlocked) {
+                              setPreviewedItem(null);
+                              onSelectOrBuySpoiler(s.id);
+                            } else {
+                              onPreviewSpoiler(s.id);
+                              setPreviewedItem({ kind: 'spoiler', id: s.id, name: s.name, cost: s.cost });
+                            }
+                          }}
+                          className={`w-full rounded-xl px-3 py-2.5 border flex items-center justify-between text-left transition-all active:scale-[0.98] cursor-pointer ${
+                            isPreview
+                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
+                              : equipped && !previewedItem
+                              ? 'bg-sky-950/90 border-sky-400 text-white'
+                              : unlocked
+                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
+                              : canBuy
+                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
+                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          }`}
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="text-xs font-bold truncate">{s.name}</div>
+                            <div className="text-[10px] text-slate-400 truncate">{s.subtitle}</div>
+                          </div>
+                          <span className="text-[10px] font-mono-hud font-bold shrink-0 flex items-center gap-1">
+                            {isPreview ? (
+                              <span className="text-cyan-300">Preview</span>
+                            ) : equipped ? (
+                              <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                            ) : unlocked ? (
+                              <span className="text-slate-400">{t.owned}</span>
+                            ) : (
+                              <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{s.cost} CR</span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
+              )}
 
+              {/* RIMS Tab — Alloy Rims with live try-before-you-buy swap */}
+              {garagePartTab === 'rim' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
+                      Alloy Rims
+                    </span>
+                    <span className="text-[10px] text-slate-400">Tap to try live</span>
+                  </div>
+                  <div className="space-y-2">
+                    {RIM_FINISHES.map((r) => {
+                      const unlocked = saveData.unlockedRims.includes(r.id);
+                      const equipped = saveData.equippedRim === r.id;
+                      const isPreview = previewedItem?.kind === 'rim' && previewedItem.id === r.id;
+                      const canBuy = !unlocked && saveData.coins >= r.cost;
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => {
+                            focusPart('rim');
+                            if (unlocked) {
+                              setPreviewedItem(null);
+                              onSelectOrBuyRim(r.id);
+                            } else {
+                              onPreviewRim(r.id);
+                              setPreviewedItem({ kind: 'rim', id: r.id, name: r.name, cost: r.cost });
+                            }
+                          }}
+                          className={`w-full rounded-xl px-3 py-2.5 border flex items-center justify-between text-left transition-all active:scale-[0.98] cursor-pointer ${
+                            isPreview
+                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
+                              : equipped && !previewedItem
+                              ? 'bg-sky-950/90 border-sky-400 text-white'
+                              : unlocked
+                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
+                              : canBuy
+                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
+                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-6 h-6 rounded-full border border-white/45 shrink-0"
+                              style={{ backgroundColor: r.swatchHex }}
+                            />
+                            <span className="text-xs font-bold truncate">{r.name}</span>
+                          </div>
+                          <span className="text-[10px] font-mono-hud font-bold shrink-0">
+                            {isPreview ? (
+                              <span className="text-cyan-300">Preview</span>
+                            ) : equipped ? (
+                              <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                            ) : unlocked ? (
+                              <span className="text-slate-400">{t.owned}</span>
+                            ) : (
+                              <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{r.cost} CR</span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* GLOW Tab — Neon Underglow with live try-before-you-buy swap */}
+              {garagePartTab === 'underglow' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase flex items-center gap-1.5">
+                      <Sparkles className="w-3 h-3 text-cyan-400" />
+                      <span>Neon Underglow</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Tap to try live</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {UNDERGLOW_COLORS.map((u) => {
+                      const unlocked = u.id === 'none' || unlockedUnderglows.includes(u.id);
+                      const equipped = equippedUnderglow === u.id;
+                      const isPreview = previewedItem?.kind === 'underglow' && previewedItem.id === u.id;
+                      const canBuy = !unlocked && saveData.coins >= u.cost;
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            focusPart('underglow');
+                            if (unlocked) {
+                              setPreviewedItem(null);
+                              onSelectOrBuyUnderglow(u.id);
+                            } else {
+                              onPreviewUnderglow(u.id);
+                              setPreviewedItem({ kind: 'underglow', id: u.id, name: `${u.name} Glow`, cost: u.cost });
+                            }
+                          }}
+                          className={`rounded-xl px-2.5 py-2.5 border text-left flex items-center gap-2 transition-all active:scale-[0.97] cursor-pointer ${
+                            isPreview
+                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
+                              : equipped && !previewedItem
+                              ? 'bg-sky-950/90 border-sky-400 text-white'
+                              : unlocked
+                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
+                              : canBuy
+                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
+                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          }`}
+                        >
+                          <span
+                            className="w-5 h-5 rounded-full border border-white/45 shrink-0"
+                            style={{
+                              backgroundColor: u.swatchHex,
+                              boxShadow: u.id === 'none' ? undefined : `0 0 10px ${u.swatchHex}`,
+                            }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold truncate">{u.name}</div>
+                            <div className="text-[10px] font-mono-hud flex items-center gap-1">
+                              {isPreview ? (
+                                <span className="text-cyan-300">Preview</span>
+                              ) : equipped ? (
+                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                              ) : unlocked ? (
+                                <span className="text-slate-400">{u.cost === 0 ? 'Free' : t.owned}</span>
+                              ) : (
+                                <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{u.cost} CR</span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Pinned high-contrast DRIVE! CTA */}
+            <div className="shrink-0 border-t border-white/10 p-3 lg:p-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewedItem(null);
+                  onStartRace();
+                }}
+                className="w-full py-3 lg:py-3.5 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-display text-lg font-black tracking-wider transition-all cursor-pointer shadow-xl flex items-center justify-center gap-2"
+              >
+                <Zap className="w-5 h-5 fill-slate-950" />
+                <span>DRIVE!</span>
+              </button>
+              <div className="mt-1 text-center text-[10px] font-semibold text-slate-400 truncate">
+                {telemetry.levelName}
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {telemetry.phase === 'menu' && menuTab === 'circuits' && (
+        <div className="pointer-events-auto fixed inset-0 z-0 flex menu-shell p-3 sm:p-4 items-center justify-center bg-slate-950/40">
+          <div className="game-panel w-full overflow-y-auto overscroll-contain bg-slate-950/92 border border-white/15 rounded-2xl p-4 sm:p-6 shadow-2xl max-w-4xl max-h-[calc(100dvh-2rem)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xs font-semibold tracking-wider text-sky-400">Velocity Drift Pro</h1>
+                <span className="text-slate-600">·</span>
+                <div className="flex items-center gap-1 text-xs font-mono-hud text-amber-300 font-bold">
+                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{saveData.coins.toLocaleString()} CR</span>
+                </div>
+                <span className="text-slate-600">·</span>
+                {/* Compact DAY / NIGHT toggle pill */}
                 <button
                   type="button"
-                  onClick={onStartRace}
-                  className="w-full py-3 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-base font-bold tracking-wide transition-colors cursor-pointer"
+                  onClick={() => onSetTimeOfDay(telemetry.timeOfDay === 'day' ? 'night' : 'day')}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                    telemetry.timeOfDay === 'night'
+                      ? 'bg-indigo-950/90 border-indigo-400/70 text-indigo-200'
+                      : 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                  }`}
                 >
-                  Drive {telemetry.levelName}
+                  {telemetry.timeOfDay === 'night' ? (
+                    <Moon className="w-3 h-3 text-indigo-300" />
+                  ) : (
+                    <Sun className="w-3 h-3 text-amber-300" />
+                  )}
+                  <span>{telemetry.timeOfDay === 'night' ? t.night : t.day}</span>
                 </button>
               </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {/* Compact 7-language toggle */}
+                <div className="flex items-center gap-0.5 bg-slate-900/90 border border-white/10 rounded-lg px-1 py-0.5">
+                  <Globe className="w-3 h-3 text-slate-400 mr-0.5" />
+                  {LANGUAGE_LABELS.map((l) => (
+                    <button
+                      key={l.code}
+                      type="button"
+                      onClick={() => onSetLanguage(l.code)}
+                      className={`px-1 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                        (saveData.language || 'en') === l.code
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                      title={l.label}
+                    >
+                      {l.flag}
+                    </button>
+                  ))}
+                </div>
+                {utilityButtons}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
+              <div className="flex items-center gap-1.5 bg-slate-900/90 border border-white/10 rounded-xl p-1">
+                <button
+                  type="button"
+                  onClick={() => switchMenuTab('circuits')}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer bg-sky-500 text-slate-950 whitespace-nowrap"
+                >
+                  {t.tracksTab}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMenuTab('garage')}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer text-slate-300 hover:text-white whitespace-nowrap"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>{t.garageTab}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2.5 text-xs font-mono-hud text-slate-200 flex-wrap">
+                <button
+                  type="button"
+                  disabled={!canClaimDaily}
+                  onClick={onClaimDailyCrate}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                    canClaimDaily
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer'
+                      : 'bg-slate-900/60 border-white/10 text-slate-400 cursor-default'
+                  }`}
+                >
+                  <Gift className="w-3.5 h-3.5" />
+                  <span>{canClaimDaily ? `${t.dailyCrate} +${nextCrateReward}` : t.dailyClaimed}</span>
+                </button>
+                <div className="flex items-center gap-1">
+                  <Trophy className="w-3.5 h-3.5 text-sky-400" />
+                  <span className="font-bold text-white">{saveData.bestScore.toLocaleString()}</span>
+                </div>
+                {saveData.bestDriftCombo > 1 && (
+                  <div className="text-amber-300 font-bold">
+                    x{saveData.bestDriftCombo}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 5 Selectable Game Mode Pills reusing all 4 maps */}
+            <div className="flex flex-wrap items-center gap-1.5 mb-3">
+              {GAME_MODES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onSetGameMode(m)}
+                  className={`px-3 py-1 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                    telemetry.gameMode === m
+                      ? 'bg-amber-400 border-amber-200 text-slate-950'
+                      : 'bg-slate-900/80 border-white/10 text-slate-300 hover:border-white/30'
+                  }`}
+                >
+                  {getModeLabel(m, t)}
+                </button>
+              ))}
+              {trialLabel && (
+                <span className="text-[11px] font-bold text-cyan-300 ml-auto">
+                  Trial: {trialLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 mb-3.5">
+              <button
+                type="button"
+                onClick={onStartRace}
+                className="flex-1 py-3 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
+              >
+                {telemetry.levelId === 4
+                  ? `${t.launchArena}: ${telemetry.levelName}`
+                  : `${t.startRace} · ${getModeLabel(telemetry.gameMode, t)}: ${telemetry.levelName}`}
+              </button>
+              {rewardedAdsSupported && (
+                <button
+                  type="button"
+                  disabled={startNitroReady || rewardAdLoading}
+                  onClick={onWatchStartNitroAd}
+                  className={`py-3 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shrink-0 ${
+                    startNitroReady
+                      ? 'bg-emerald-950/80 border border-emerald-400/50 text-emerald-300 cursor-default'
+                      : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                  }`}
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>{startNitroReady ? t.nitroBoosted : t.startNitroAd}</span>
+                </button>
+              )}
+            </div>
+
+            {/* 4 Selectable Map Cards (3 Circuits + Skyline Mega Ramp Arena) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+              {LEVEL_LIST.map((lvl) => {
+                const isUnlocked = saveData.unlockedLevels.includes(lvl.id);
+                const selected = telemetry.levelId === lvl.id && isUnlocked;
+                const unlockCost = LEVEL_UNLOCK_COST[lvl.id];
+                const canAffordUnlock = !isUnlocked && saveData.coins >= unlockCost;
+
+                return (
+                  <div
+                    key={lvl.id}
+                    className={`rounded-xl p-3.5 border transition-colors flex flex-col justify-between ${
+                      selected
+                        ? lvl.isArena
+                          ? 'bg-cyan-950/70 border-cyan-400 text-white shadow-md'
+                          : 'bg-sky-950/65 border-sky-400 text-white shadow-md'
+                        : isUnlocked
+                        ? 'bg-slate-900/75 border-white/10 text-slate-300 hover:bg-slate-900 hover:border-white/25'
+                        : 'bg-slate-900/50 border-white/10 text-slate-400'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={!isUnlocked}
+                      onClick={() => isUnlocked && onSelectLevel(lvl.id)}
+                      className={`text-left w-full flex-1 flex flex-col justify-between ${
+                        isUnlocked ? 'cursor-pointer' : 'cursor-default'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                          <span className="font-mono-hud text-slate-400 flex items-center gap-1">
+                            {!isUnlocked && <Lock className="w-3 h-3 text-amber-400" />}
+                            {lvl.isArena ? 'Arena' : `Level ${lvl.id}`}
+                          </span>
+                          <span className={`font-semibold ${DIFFICULTY_TEXT_COLOR[lvl.difficulty]}`}>
+                            {lvl.difficulty}
+                          </span>
+                        </div>
+                        <div className="font-display text-base font-bold text-white leading-snug mb-1">
+                          {lvl.name}
+                        </div>
+                        <div className="text-[11px] font-medium text-sky-300 mb-1.5">
+                          {lvl.subtitle}
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {lvl.description}
+                      </p>
+                    </button>
+
+                    {!isUnlocked && (
+                      <div className="mt-2.5 pt-2 border-t border-white/10">
+                        {canAffordUnlock ? (
+                          <button
+                            type="button"
+                            onClick={() => onUnlockLevelWithCoins(lvl.id)}
+                            className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <Coins className="w-3.5 h-3.5" />
+                            <span>Unlock ({unlockCost} CR)</span>
+                          </button>
+                        ) : (
+                          <div className="text-[11px] text-slate-400 font-medium text-center">
+                            Finish Level {lvl.id - 1} or {unlockCost} CR
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-slate-300 bg-slate-900/80 border border-white/10 rounded-xl p-3 mb-4">
+              <div>
+                <span className="text-slate-400 block mb-0.5">Steer</span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Slide left or right' : touchControlsEnabled ? 'Left / right buttons' : 'A / D or arrows'}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block mb-0.5">
+                  {touchControlsEnabled ? 'Accelerate / brake' : 'Gas / brake'}
+                </span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Hold to drive, slide down to brake' : touchControlsEnabled ? 'Hold the pedals' : 'W / S or up / down'}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block mb-0.5">Drift / Stunts</span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Slide down and steer' : 'Steer + brake · Hit ramps!'}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-400 block mb-0.5">
+                  {touchControlsEnabled ? 'Nitro' : 'Nitro / camera'}
+                </span>
+                <span className="font-semibold text-white">
+                  {oneHanded ? 'Slide up' : touchControlsEnabled ? 'Hold Nitro' : 'Spacebar / C'}
+                </span>
+              </div>
+            </div>
+
+            {touchControlsEnabled && (
+              <button type="button" onClick={onToggleTouchMode}
+                className="mb-3 rounded-lg border border-white/20 px-3 py-2 text-xs text-slate-200">
+                Controls · {oneHanded ? 'One thumb' : 'Separate buttons'}
+              </button>
             )}
+            <details className="text-xs text-slate-300">
+              <summary className="cursor-pointer">Credits and licences</summary>
+              <p className="mt-2">Cipher by Kevin MacLeod (incompetech.com), Creative Commons Attribution 4.0 (creativecommons.org/licenses/by/4.0/).</p>
+              <p>Engine by domasx2, tire by Tom Haigh (audible-edge), loop edited by qubodup (CC BY 3.0), and effects by Kenney. See the bundled audio credits for sources.</p>
+              <p className="mt-1">Uses Playgama Bridge 2.5.2 under LGPL-3.0-or-later.</p>
+              <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-NOTICE.txt'}
+                className="underline">Bridge licence and replacement instructions</a>
+              <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-2.5.2-source.zip'}
+                className="ml-2 underline">Bridge source ZIP</a>
+            </details>
           </div>
         </div>
       )}
@@ -833,30 +1522,46 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {/* Race / Stunt Rewards Summary */}
             <div className="grid grid-cols-2 gap-2.5 mb-3">
               <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">Credits</span>
+                <span className="text-xs text-slate-400">{t.credits}</span>
                 <span className="font-mono-hud text-sm font-bold text-amber-300 flex items-center gap-1">
                   <Coins className="w-3.5 h-3.5 text-amber-400" />
                   +{rewardAdClaimed ? lastRaceCoins * 2 : lastRaceCoins}
                 </span>
               </div>
               <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">Total Score</span>
+                <span className="text-xs text-slate-400">{t.totalScore}</span>
                 <span className="font-mono-hud text-sm font-bold text-sky-300">
                   {lastRaceScore.toLocaleString()}
                 </span>
               </div>
               <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">Best Combo</span>
+                <span className="text-xs text-slate-400">{t.bestCombo}</span>
                 <span className="font-mono-hud text-sm font-bold text-amber-300">
                   x{Math.max(1, telemetry.bestDriftCombo)}
                 </span>
               </div>
               <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">Air Stunts</span>
+                <span className="text-xs text-slate-400">{t.airStunts}</span>
                 <span className="font-mono-hud text-sm font-bold text-cyan-300">
                   {telemetry.airScore.toLocaleString()}
                 </span>
               </div>
+              {telemetry.nearMissCount > 0 && (
+                <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
+                  <span className="text-xs text-slate-400">{t.nearMisses}</span>
+                  <span className="font-mono-hud text-sm font-bold text-emerald-300">
+                    {telemetry.nearMissCount} (+{telemetry.nearMissScore})
+                  </span>
+                </div>
+              )}
+              {telemetry.isArena && (
+                <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
+                  <span className="text-xs text-slate-400">Stars</span>
+                  <span className="font-mono-hud text-sm font-bold text-amber-300">
+                    ★ {telemetry.starsCollected}/{telemetry.totalStars}
+                  </span>
+                </div>
+              )}
             </div>
 
             {!telemetry.isArena && (
@@ -957,8 +1662,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           {showDrivingTip && (
             <p className="pointer-events-none absolute bottom-full left-1/2 mb-3 w-max max-w-full -translate-x-1/2 rounded-lg bg-slate-950/90 px-3 py-2 text-center text-xs text-white">
               {oneHanded ? 'Hold to drive · Slide left/right to steer, down to drift, up to boost'
-                : touchControlsEnabled ? 'Hold Accelerate · Steer and brake to drift'
-                : 'Hold W to drive · Steer with A/D and tap S to drift'}
+                : touchControlsEnabled ? 'Hold Accelerate · Steer and brake to drift · Reset / Slow-Mo above'
+                : 'WASD / Arrows to drive · Shift / Space Nitro · R Reset · B Slow-Mo · C Camera'}
             </p>
           )}
           {oneHanded && (

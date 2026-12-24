@@ -1,4 +1,4 @@
-import { CarCustomization, PaintFinishId, RimFinishId, SpoilerStyleId } from '../types/racing';
+import { CarCustomization, PaintFinishId, RimFinishId, SpoilerStyleId, UnderglowId } from '../types/racing';
 
 export interface PaintFinishSpec {
   id: PaintFinishId;
@@ -13,11 +13,18 @@ export interface PaintFinishSpec {
   cost: number;
 }
 
+export interface StatBonus {
+  topSpeed: number;
+  driftGrip: number;
+  nitroBoost: number;
+}
+
 export interface SpoilerStyleSpec {
   id: SpoilerStyleId;
   name: string;
   subtitle: string;
   cost: number;
+  stats: StatBonus;
 }
 
 export interface RimFinishSpec {
@@ -28,9 +35,30 @@ export interface RimFinishSpec {
   metalness: number;
   roughness: number;
   cost: number;
+  stats: StatBonus;
+}
+
+export interface UnderglowSpec {
+  id: UnderglowId;
+  name: string;
+  hex: string;
+  swatchHex: string;
+  cost: number;
 }
 
 export const PAINT_FINISHES: PaintFinishSpec[] = [
+  {
+    id: 'liquid_silver',
+    name: 'Liquid Silver',
+    hex: '#c8d0d8',
+    swatchHex: '#d5dde5',
+    metalness: 0.92,
+    roughness: 0.18,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.55,
+    cost: 0,
+  },
   {
     id: 'midnight_blue',
     name: 'Midnight Blue',
@@ -53,7 +81,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     envMapIntensity: 1.55,
-    cost: 180,
+    cost: 0,
   },
   {
     id: 'emerald_carbon',
@@ -65,7 +93,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 1.0,
     clearcoatRoughness: 0.05,
     envMapIntensity: 1.6,
-    cost: 240,
+    cost: 0,
   },
   {
     id: 'solar_gold',
@@ -77,7 +105,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 0.95,
     clearcoatRoughness: 0.06,
     envMapIntensity: 1.65,
-    cost: 320,
+    cost: 0,
   },
   {
     id: 'obsidian_stealth',
@@ -89,7 +117,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 0.15,
     clearcoatRoughness: 0.35,
     envMapIntensity: 1.0,
-    cost: 360,
+    cost: 0,
   },
   {
     id: 'glacier_white',
@@ -101,7 +129,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     envMapIntensity: 1.35,
-    cost: 280,
+    cost: 0,
   },
   {
     id: 'sunset_orange',
@@ -113,7 +141,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 1.0,
     clearcoatRoughness: 0.05,
     envMapIntensity: 1.5,
-    cost: 420,
+    cost: 0,
   },
   {
     id: 'cyber_violet',
@@ -125,7 +153,7 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     envMapIntensity: 1.65,
-    cost: 500,
+    cost: 0,
   },
 ];
 
@@ -135,18 +163,21 @@ export const SPOILER_STYLES: SpoilerStyleSpec[] = [
     name: 'Active GT Wing',
     subtitle: 'Sculpted low-drag airfoil',
     cost: 0,
+    stats: { topSpeed: 6, driftGrip: 4, nitroBoost: 4 },
   },
   {
     id: 'ducktail',
     name: 'Carbon Ducktail',
     subtitle: 'Swept integrated aero lip',
     cost: 220,
+    stats: { topSpeed: 14, driftGrip: 8, nitroBoost: 10 },
   },
   {
     id: 'twin_pylon',
     name: 'Twin-Pylon Track',
     subtitle: 'High-downforce endurance wing',
     cost: 380,
+    stats: { topSpeed: 9, driftGrip: 18, nitroBoost: 14 },
   },
 ];
 
@@ -154,11 +185,12 @@ export const RIM_FINISHES: RimFinishSpec[] = [
   {
     id: 'gunmetal',
     name: 'Gunmetal',
-    hex: '#2f333a',
-    swatchHex: '#4b5563',
-    metalness: 0.86,
-    roughness: 0.28,
+    hex: '#222428',
+    swatchHex: '#3f4550',
+    metalness: 0.88,
+    roughness: 0.26,
     cost: 0,
+    stats: { topSpeed: 3, driftGrip: 4, nitroBoost: 2 },
   },
   {
     id: 'satin_gold',
@@ -168,6 +200,7 @@ export const RIM_FINISHES: RimFinishSpec[] = [
     metalness: 0.92,
     roughness: 0.24,
     cost: 180,
+    stats: { topSpeed: 7, driftGrip: 8, nitroBoost: 6 },
   },
   {
     id: 'chrome',
@@ -177,13 +210,53 @@ export const RIM_FINISHES: RimFinishSpec[] = [
     metalness: 0.98,
     roughness: 0.08,
     cost: 260,
+    stats: { topSpeed: 10, driftGrip: 11, nitroBoost: 12 },
+  },
+];
+
+export const UNDERGLOW_COLORS: UnderglowSpec[] = [
+  {
+    id: 'none',
+    name: 'None',
+    hex: '#000000',
+    swatchHex: '#1e293b',
+    cost: 0,
+  },
+  {
+    id: 'electric_cyan',
+    name: 'Electric Cyan',
+    hex: '#06b6d4',
+    swatchHex: '#22d3ee',
+    cost: 160,
+  },
+  {
+    id: 'solar_gold',
+    name: 'Solar Gold',
+    hex: '#f59e0b',
+    swatchHex: '#fbbf24',
+    cost: 220,
+  },
+  {
+    id: 'crimson_pulse',
+    name: 'Crimson Pulse',
+    hex: '#ef4444',
+    swatchHex: '#f87171',
+    cost: 260,
+  },
+  {
+    id: 'cyber_violet',
+    name: 'Cyber Violet',
+    hex: '#a855f7',
+    swatchHex: '#c084fc',
+    cost: 320,
   },
 ];
 
 export const DEFAULT_CUSTOMIZATION: CarCustomization = {
-  paintId: 'midnight_blue',
+  paintId: 'liquid_silver',
   spoilerId: 'gt_wing',
   rimId: 'gunmetal',
+  underglowId: 'none',
 };
 
 export function getPaintFinish(id: PaintFinishId): PaintFinishSpec {
@@ -196,4 +269,23 @@ export function getSpoilerStyle(id: SpoilerStyleId): SpoilerStyleSpec {
 
 export function getRimFinish(id: RimFinishId): RimFinishSpec {
   return RIM_FINISHES.find((r) => r.id === id) ?? RIM_FINISHES[0];
+}
+
+export function getUnderglowSpec(id?: UnderglowId): UnderglowSpec {
+  if (!id) return UNDERGLOW_COLORS[0];
+  return UNDERGLOW_COLORS.find((u) => u.id === id) ?? UNDERGLOW_COLORS[0];
+}
+
+export function computeCarStats(spoilerId: SpoilerStyleId, rimId: RimFinishId): {
+  topSpeed: number;
+  driftGrip: number;
+  nitroBoost: number;
+} {
+  const s = getSpoilerStyle(spoilerId).stats;
+  const r = getRimFinish(rimId).stats;
+  return {
+    topSpeed: Math.min(100, 72 + s.topSpeed + r.topSpeed),
+    driftGrip: Math.min(100, 68 + s.driftGrip + r.driftGrip),
+    nitroBoost: Math.min(100, 70 + s.nitroBoost + r.nitroBoost),
+  };
 }
