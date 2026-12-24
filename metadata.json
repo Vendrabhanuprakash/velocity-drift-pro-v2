@@ -2,5 +2,7 @@
   "name": "Velocity Drift Pro",
   "description": "Race three scenic 3D circuits, master high-speed drifts, charge nitro, and climb the championship standings.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
