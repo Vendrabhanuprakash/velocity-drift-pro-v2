@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export interface ProceduralTextures {
   asphaltMap: THREE.CanvasTexture;
+  asphaltNormalMap: THREE.CanvasTexture;
   asphaltRoughnessMap: THREE.CanvasTexture;
   curbMap: THREE.CanvasTexture;
   chevronSignRightMap: THREE.CanvasTexture;
@@ -10,8 +11,12 @@ export interface ProceduralTextures {
   grassDirtMap: THREE.CanvasTexture;
   shoulderMap: THREE.CanvasTexture;
   carbonMap: THREE.CanvasTexture;
+  meshGrilleMap: THREE.CanvasTexture;
+  guardrailMap: THREE.CanvasTexture;
+  skidMarkMap: THREE.CanvasTexture;
   contactShadowMap: THREE.CanvasTexture;
   smokeParticleMap: THREE.CanvasTexture;
+  exhaustFlameMap: THREE.CanvasTexture;
   sparkParticleMap: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -32,98 +37,223 @@ function configureTexture(
   return tex;
 }
 
+// Fast deterministic integer hash returning [0, 1]
+function hash2(x: number, y: number, seed = 1337): number {
+  let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+  h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+// Seamless periodic value noise for tileable textures
+function periodicNoise(u: number, v: number, period: number, seed: number): number {
+  const x = u * period;
+  const y = v * period;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const ix0 = ((x0 % period) + period) % period;
+  const iy0 = ((y0 % period) + period) % period;
+  const ix1 = (ix0 + 1) % period;
+  const iy1 = (iy0 + 1) % period;
+  const n00 = hash2(ix0, iy0, seed);
+  const n10 = hash2(ix1, iy0, seed);
+  const n01 = hash2(ix0, iy1, seed);
+  const n11 = hash2(ix1, iy1, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+function periodicFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let i = 0; i < octaves; i++) {
+    sum += periodicNoise(u, v, p, seed + i * 31) * amp;
+    norm += amp;
+    amp *= 0.5;
+    p *= 2;
+  }
+  return sum / norm;
+}
+
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextures {
   const anisotropy = Math.max(1, Math.min(maxAnisotropy, 16));
 
-  // 1. Weathered Asphalt Albedo + Specular Roughness (deep rich charcoal-slate contrast)
+  // 1. Crisp 1024x1024 Procedural Asphalt Albedo + Roughness + Subtle Normal Map
+  const A = 1024;
   const asphaltCanvas = document.createElement('canvas');
-  asphaltCanvas.width = 512;
-  asphaltCanvas.height = 512;
+  asphaltCanvas.width = A;
+  asphaltCanvas.height = A;
   const actx = asphaltCanvas.getContext('2d')!;
+  const aImg = actx.createImageData(A, A);
 
-  actx.fillStyle = '#14171f';
-  actx.fillRect(0, 0, 512, 512);
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = A;
+  roughCanvas.height = A;
+  const rctx = roughCanvas.getContext('2d')!;
+  const rImg = rctx.createImageData(A, A);
 
-  // Subtle weathered tire tracks & dark center groove
-  const grooveGrad = actx.createLinearGradient(0, 0, 512, 0);
-  grooveGrad.addColorStop(0.0, 'rgba(8, 10, 14, 0.4)');
-  grooveGrad.addColorStop(0.18, 'rgba(18, 21, 28, 0.05)');
-  grooveGrad.addColorStop(0.32, 'rgba(7, 9, 12, 0.3)');
-  grooveGrad.addColorStop(0.5, 'rgba(22, 26, 34, 0.0)');
-  grooveGrad.addColorStop(0.68, 'rgba(7, 9, 12, 0.3)');
-  grooveGrad.addColorStop(0.82, 'rgba(18, 21, 28, 0.05)');
-  grooveGrad.addColorStop(1.0, 'rgba(8, 10, 14, 0.4)');
-  actx.fillStyle = grooveGrad;
-  actx.fillRect(0, 0, 512, 512);
+  const normCanvas = document.createElement('canvas');
+  normCanvas.width = A;
+  normCanvas.height = A;
+  const nctx = normCanvas.getContext('2d')!;
+  const nImg = nctx.createImageData(A, A);
 
-  // Aggregate mineral speckles
-  for (let i = 0; i < 18000; i++) {
-    const x = (i * 73) % 512;
-    const y = ((i * 197) + Math.floor(i / 512) * 37) % 512;
-    const shade = 18 + (i % 24);
-    actx.fillStyle = `rgb(${shade}, ${shade + 2}, ${shade + 5})`;
-    actx.fillRect(x, y, 2, 2);
+  // Height buffer for crisp Sobel normal calculation (fast integer noise)
+  const heights = new Float32Array(A * A);
+
+  // Precompute lane rubber wear profile across U [0..1] (smooth longitudinal racing-line tracks)
+  const rubberWear = new Float32Array(A);
+  for (let x = 0; x < A; x++) {
+    const u = x / A;
+    // Four realistic wheel tracks (left lane outer/inner, right lane inner/outer)
+    const g = (c: number, w: number) => {
+      const d = (u - c) / w;
+      return Math.exp(-d * d);
+    };
+    const track =
+      g(0.18, 0.055) * 0.55 +
+      g(0.35, 0.055) * 0.55 +
+      g(0.65, 0.055) * 0.55 +
+      g(0.82, 0.055) * 0.55 +
+      g(0.265, 0.14) * 0.18 +
+      g(0.735, 0.14) * 0.18;
+    const edgeWeather = (g(0.0, 0.045) + g(1.0, 0.045)) * 0.35;
+    rubberWear[x] = Math.min(1, track + edgeWeather);
   }
 
-  // Crisp edge white racing lines (calibrated off-white to avoid bloom clipping)
-  actx.fillStyle = 'rgba(210, 218, 228, 0.88)';
-  actx.fillRect(18, 0, 9, 512);
-  actx.fillRect(485, 0, 9, 512);
+  for (let y = 0; y < A; y++) {
+    const v = y / A;
+    // Subtle longitudinal variation along the tarmac pour
+    const vWave = Math.sin(v * Math.PI * 2) * 0.5 + 0.5;
+    const rowOff = y * A;
+    for (let x = 0; x < A; x++) {
+      const wear = rubberWear[x];
+      const fine = hash2(x, y, 71);
+      // 2x2 medium aggregate grain (cheap & crisp)
+      const med = hash2(x >> 1, y >> 1, 193);
+      // 8x8 weathered tarmac patch blotches
+      const patch = hash2(x >> 4, y >> 4, 311);
+      const streak = hash2(x, y >> 5, 509) * wear * 0.35;
 
-  // Center dashed amber racing divider
-  actx.fillStyle = 'rgba(225, 168, 28, 0.78)';
-  for (let y = 16; y < 512; y += 128) {
-    actx.fillRect(252, y, 8, 68);
+      // Subtle dark weathered tarmac base (#25282e = rgb(37, 40, 46))
+      const grainDelta = (fine - 0.5) * 14 + (med - 0.5) * 10 + (patch - 0.5) * 7;
+      const darkRubber = wear * (10 + streak * 14 + vWave * 2.5);
+      const mineralSpeck = fine > 0.965 ? 18 : fine < 0.04 ? -8 : 0;
+
+      const idx = (rowOff + x) * 4;
+      const r = Math.max(14, Math.min(82, 37 + grainDelta + mineralSpeck - darkRubber));
+      const g = Math.max(16, Math.min(86, 40 + grainDelta + mineralSpeck - darkRubber));
+      const b = Math.max(20, Math.min(92, 46 + grainDelta + mineralSpeck - darkRubber * 0.95));
+
+      aImg.data[idx] = r;
+      aImg.data[idx + 1] = g;
+      aImg.data[idx + 2] = b;
+      aImg.data[idx + 3] = 255;
+
+      // Roughness: mineral aggregate ~0.82 (210), rubber-polished wheel tracks ~0.58 (148)
+      const rVal = Math.max(122, Math.min(242, 206 + (fine - 0.5) * 34 + (med - 0.5) * 18 - wear * 46 - streak * 18));
+      rImg.data[idx] = rVal;
+      rImg.data[idx + 1] = rVal;
+      rImg.data[idx + 2] = rVal;
+      rImg.data[idx + 3] = 255;
+
+      heights[rowOff + x] = fine * 0.52 + med * 0.34 + patch * 0.14 - wear * 0.08;
+    }
   }
+  actx.putImageData(aImg, 0, 0);
+  rctx.putImageData(rImg, 0, 0);
+
+  // Subtle dark tar crack seam & faint longitudinal rubber skid streaks baked onto albedo
+  actx.strokeStyle = 'rgba(18, 20, 24, 0.36)';
+  actx.lineWidth = 2;
+  actx.beginPath();
+  actx.moveTo(148, 0);
+  for (let y = 0; y <= A; y += 64) {
+    actx.lineTo(148 + (hash2(y, 1, 901) - 0.5) * 14, y);
+  }
+  actx.stroke();
+
+  actx.fillStyle = 'rgba(12, 14, 18, 0.14)';
+  for (const lx of [186, 224, 344, 382, 638, 676, 800, 838]) {
+    actx.fillRect(lx, 0, 12, A);
+  }
+
+  // Clean painted off-white edge lines (calibrated slightly below white to avoid bloom)
+  actx.fillStyle = 'rgba(218, 224, 232, 0.92)';
+  actx.fillRect(36, 0, 20, A);
+  actx.fillRect(A - 56, 0, 20, A);
+
+  // Crisp subtle weathered double-broken / dashed golden yellow center lines
+  actx.fillStyle = 'rgba(226, 174, 44, 0.90)';
+  for (let y = 30; y < A; y += 256) {
+    actx.fillRect(A / 2 - 9, y, 18, 136);
+  }
+
+  // Edge lines slightly smoother on roughness map
+  rctx.fillStyle = 'rgb(168, 168, 168)';
+  rctx.fillRect(36, 0, 20, A);
+  rctx.fillRect(A - 56, 0, 20, A);
+  for (let y = 30; y < A; y += 256) {
+    rctx.fillRect(A / 2 - 9, y, 18, 136);
+  }
+
+  // Compute crisp tileable normal map from height buffer
+  const normStrength = 1.05;
+  for (let y = 0; y < A; y++) {
+    const ym = ((y - 1) & (A - 1)) * A;
+    const yp = ((y + 1) & (A - 1)) * A;
+    const yc = y * A;
+    for (let x = 0; x < A; x++) {
+      const xm = (x - 1) & (A - 1);
+      const xp = (x + 1) & (A - 1);
+      const dx = (heights[yc + xp] - heights[yc + xm]) * normStrength;
+      const dy = (heights[yp + x] - heights[ym + x]) * normStrength;
+      const invLen = 1.0 / Math.sqrt(dx * dx + dy * dy + 1.0);
+      const idx = (yc + x) * 4;
+      nImg.data[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      nImg.data[idx + 3] = 255;
+    }
+  }
+  nctx.putImageData(nImg, 0, 0);
 
   const asphaltMap = configureTexture(new THREE.CanvasTexture(asphaltCanvas), anisotropy, true, 1, 1);
-
-  // Asphalt roughness map
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = 256;
-  roughCanvas.height = 256;
-  const rctx = roughCanvas.getContext('2d')!;
-  rctx.fillStyle = '#787878';
-  rctx.fillRect(0, 0, 256, 256);
-  rctx.fillStyle = '#525252';
-  rctx.fillRect(58, 0, 38, 256);
-  rctx.fillRect(160, 0, 38, 256);
-  for (let i = 0; i < 5000; i++) {
-    const x = (i * 53) % 256;
-    const y = (i * 131) % 256;
-    const v = 70 + (i % 70);
-    rctx.fillStyle = `rgb(${v},${v},${v})`;
-    rctx.fillRect(x, y, 2, 2);
-  }
+  const asphaltNormalMap = configureTexture(new THREE.CanvasTexture(normCanvas), anisotropy, false, 1, 1);
   const asphaltRoughnessMap = configureTexture(new THREE.CanvasTexture(roughCanvas), anisotropy, false, 1, 1);
 
-  // 2. Red-and-White Apex Curb Texture (calibrated matte-satin contrast)
+  // 2. Crisp Red-and-White Painted Concrete Apex Curb Texture
   const curbCanvas = document.createElement('canvas');
   curbCanvas.width = 128;
   curbCanvas.height = 256;
   const cctx = curbCanvas.getContext('2d')!;
-  cctx.fillStyle = '#b91c1c';
+  cctx.fillStyle = '#b82925';
   cctx.fillRect(0, 0, 128, 128);
-  cctx.fillStyle = '#cbd5e1';
+  cctx.fillStyle = '#d6dbe2';
   cctx.fillRect(0, 128, 128, 128);
-  cctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 800; i++) {
+    cctx.fillStyle = i % 2 === 0 ? 'rgba(20, 22, 28, 0.14)' : 'rgba(255, 255, 255, 0.06)';
     cctx.fillRect((i * 41) % 128, (i * 89) % 256, 3, 2);
   }
+  cctx.fillStyle = 'rgba(18, 20, 24, 0.16)';
+  cctx.fillRect(10, 0, 24, 256);
   const curbMap = configureTexture(new THREE.CanvasTexture(curbCanvas), anisotropy, true, 1, 1);
 
-  // 3. Glowing Yellow & Black Chevron Turn Warning Signs (Right & Left)
+  // 3. Clean Black & Yellow Turn Chevron Signs (zero outer neon border!)
   const buildChevronTex = (dir: 'left' | 'right') => {
     const chevCanvas = document.createElement('canvas');
     chevCanvas.width = 256;
     chevCanvas.height = 128;
     const chctx = chevCanvas.getContext('2d')!;
-    chctx.fillStyle = '#0f172a';
+    chctx.fillStyle = '#10141b';
     chctx.fillRect(0, 0, 256, 128);
-    chctx.strokeStyle = '#facc15';
-    chctx.lineWidth = 8;
-    chctx.strokeRect(4, 4, 248, 120);
-    chctx.fillStyle = '#facc15';
+    chctx.fillStyle = '#eab308';
     for (const offsetX of [36, 134]) {
       chctx.beginPath();
       if (dir === 'right') {
@@ -149,7 +279,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     tex.wrapT = THREE.ClampToEdgeWrapping;
     return tex;
   };
-
   const chevronSignRightMap = buildChevronTex('right');
   const chevronSignLeftMap = buildChevronTex('left');
 
@@ -164,60 +293,167 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const ch = 128 / rows;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      kctx.fillStyle = (r + c) % 2 === 0 ? '#cbd5e1' : '#0f172a';
+      kctx.fillStyle = (r + c) % 2 === 0 ? '#d2dae4' : '#181e29';
       kctx.fillRect(c * cw, r * ch, cw, ch);
     }
   }
   const checkeredMap = configureTexture(new THREE.CanvasTexture(chkCanvas), anisotropy, true, 1, 1);
 
-  // 5. Terrain Surface Texture
+  // 5. Mottled Coastal Hills Terrain Texture (olive grass #48593a, dry scrub #6e6a49, grey-brown rock #66615a)
+  const T = 512;
   const grassCanvas = document.createElement('canvas');
-  grassCanvas.width = 512;
-  grassCanvas.height = 512;
+  grassCanvas.width = T;
+  grassCanvas.height = T;
   const gctx = grassCanvas.getContext('2d')!;
-  gctx.fillStyle = '#7c8a6e';
-  gctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 14000; i++) {
-    const x = (i * 97) % 512;
-    const y = (i * 223) % 512;
-    const pick = i % 3;
-    gctx.fillStyle =
-      pick === 0 ? 'rgba(255, 255, 255, 0.14)' : pick === 1 ? 'rgba(30, 35, 25, 0.18)' : 'rgba(110, 95, 70, 0.14)';
-    gctx.fillRect(x, y, 3, 3);
+  const gImg = gctx.createImageData(T, T);
+  for (let y = 0; y < T; y++) {
+    const v = y / T;
+    for (let x = 0; x < T; x++) {
+      const u = x / T;
+      const nMacro = periodicFbm(u, v, 4, 4, 17);
+      const nRock = periodicFbm(u, v, 6, 3, 211);
+      const nFine = hash2(x, y, 419);
+
+      // Base olive grass (72, 89, 58) blended with dry coastal scrub (110, 106, 73)
+      const scrubW = Math.max(0, Math.min(1, (nMacro - 0.34) * 2.1));
+      let r = 72 + (110 - 72) * scrubW;
+      let g = 89 + (106 - 89) * scrubW;
+      let b = 58 + (73 - 58) * scrubW;
+
+      // Exposed grey-brown coastal rock (102, 97, 90)
+      const rockW = Math.max(0, Math.min(1, (nRock - 0.56) * 2.8));
+      r = r + (102 - r) * rockW;
+      g = g + (97 - g) * rockW;
+      b = b + (90 - b) * rockW;
+
+      // Subtle mineral & grass-blade micro-variation (bright enough to multiply cleanly with vertexColors)
+      const mult = 1.48 + (nFine - 0.5) * 0.24 + (nMacro - 0.5) * 0.16;
+      const idx = (y * T + x) * 4;
+      gImg.data[idx] = Math.max(20, Math.min(238, Math.round(r * mult)));
+      gImg.data[idx + 1] = Math.max(20, Math.min(238, Math.round(g * mult)));
+      gImg.data[idx + 2] = Math.max(20, Math.min(238, Math.round(b * mult)));
+      gImg.data[idx + 3] = 255;
+    }
   }
-  const grassDirtMap = configureTexture(new THREE.CanvasTexture(grassCanvas), anisotropy, true, 48, 48);
+  gctx.putImageData(gImg, 0, 0);
+  const grassDirtMap = configureTexture(new THREE.CanvasTexture(grassCanvas), anisotropy, true, 38, 38);
 
   // 6. Gravel / Dirt Shoulder Texture
   const shCanvas = document.createElement('canvas');
   shCanvas.width = 256;
   shCanvas.height = 256;
   const sctx = shCanvas.getContext('2d')!;
-  sctx.fillStyle = '#534331';
+  sctx.fillStyle = '#6c5c48';
   sctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 6000; i++) {
+  for (let i = 0; i < 8000; i++) {
     const x = (i * 67) % 256;
     const y = (i * 151) % 256;
-    const tone = 62 + (i % 40);
-    sctx.fillStyle = `rgb(${tone + 16}, ${tone + 4}, ${tone - 10})`;
+    const tone = 82 + (i % 44);
+    sctx.fillStyle = `rgb(${tone + 15}, ${tone + 6}, ${tone - 8})`;
     sctx.fillRect(x, y, 2, 2);
   }
   const shoulderMap = configureTexture(new THREE.CanvasTexture(shCanvas), anisotropy, true, 1, 1);
 
-  // 7. Carbon Fiber Weave
+  // 7. Carbon Fiber Weave (sleek dark matte twill)
   const carbCanvas = document.createElement('canvas');
   carbCanvas.width = 64;
   carbCanvas.height = 64;
   const cbctx = carbCanvas.getContext('2d')!;
-  cbctx.fillStyle = '#11141c';
+  cbctx.fillStyle = '#121417';
   cbctx.fillRect(0, 0, 64, 64);
   for (let y = 0; y < 64; y += 8) {
     for (let x = 0; x < 64; x += 8) {
-      cbctx.fillStyle = (x + y) % 16 === 0 ? '#1e2330' : '#0a0c10';
+      cbctx.fillStyle = (x + y) % 16 === 0 ? '#1f232b' : '#0e1013';
       cbctx.fillRect(x, y, 4, 4);
       cbctx.fillRect(x + 4, y + 4, 4, 4);
     }
   }
-  const carbonMap = configureTexture(new THREE.CanvasTexture(carbCanvas), anisotropy, true, 6, 6);
+  const carbonMap = configureTexture(new THREE.CanvasTexture(carbCanvas), anisotropy, true, 8, 8);
+
+  // 7b. Dark Honeycomb Mesh Grille
+  const meshCanvas = document.createElement('canvas');
+  meshCanvas.width = 128;
+  meshCanvas.height = 128;
+  const mctx = meshCanvas.getContext('2d')!;
+  mctx.fillStyle = '#080a0f';
+  mctx.fillRect(0, 0, 128, 128);
+  mctx.strokeStyle = '#242c38';
+  mctx.lineWidth = 2.2;
+  const stepX = 16;
+  const stepY = 14;
+  for (let row = -1; row < 11; row++) {
+    for (let col = -1; col < 10; col++) {
+      const cx = col * stepX + (row % 2 === 0 ? 0 : stepX * 0.5);
+      const cy = row * stepY;
+      mctx.beginPath();
+      mctx.moveTo(cx, cy - 6);
+      mctx.lineTo(cx + 6.5, cy - 2);
+      mctx.lineTo(cx + 6.5, cy + 4);
+      mctx.lineTo(cx, cy + 8);
+      mctx.lineTo(cx - 6.5, cy + 4);
+      mctx.lineTo(cx - 6.5, cy - 2);
+      mctx.closePath();
+      mctx.stroke();
+    }
+  }
+  const meshGrilleMap = configureTexture(new THREE.CanvasTexture(meshCanvas), anisotropy, true, 4, 2);
+
+  // 7c. Brushed Galvanized Corrugated W-Beam Steel Guardrail Texture
+  const grCanvas = document.createElement('canvas');
+  grCanvas.width = 256;
+  grCanvas.height = 128;
+  const grCtx = grCanvas.getContext('2d')!;
+  const grGrad = grCtx.createLinearGradient(0, 0, 0, 128);
+  grGrad.addColorStop(0.0, '#7c8590');
+  grGrad.addColorStop(0.16, '#cfd7e0');
+  grGrad.addColorStop(0.32, '#8b95a2');
+  grGrad.addColorStop(0.50, '#58616c');
+  grGrad.addColorStop(0.68, '#8b95a2');
+  grGrad.addColorStop(0.84, '#cfd7e0');
+  grGrad.addColorStop(1.0, '#69727e');
+  grCtx.fillStyle = grGrad;
+  grCtx.fillRect(0, 0, 256, 128);
+  for (let i = 0; i < 360; i++) {
+    const y = (i * 37) % 128;
+    grCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.065)' : 'rgba(20,25,30,0.075)';
+    grCtx.fillRect(0, y, 256, 1);
+  }
+  grCtx.fillStyle = 'rgba(40, 48, 56, 0.30)';
+  grCtx.fillRect(126, 0, 2, 128);
+  for (const bx of [118, 136]) {
+    for (const by of [28, 100]) {
+      grCtx.fillStyle = '#454e58';
+      grCtx.beginPath();
+      grCtx.arc(bx, by, 3.2, 0, Math.PI * 2);
+      grCtx.fill();
+      grCtx.fillStyle = '#b4bdc7';
+      grCtx.beginPath();
+      grCtx.arc(bx - 0.8, by - 0.8, 1.4, 0, Math.PI * 2);
+      grCtx.fill();
+    }
+  }
+  const guardrailMap = configureTexture(new THREE.CanvasTexture(grCanvas), anisotropy, true, 1, 1);
+
+  // 7d. Soft Feathered Tire Skid Mark Ribbon Texture (dual tread ridges, zero sharp borders)
+  const skidCanvas = document.createElement('canvas');
+  skidCanvas.width = 128;
+  skidCanvas.height = 64;
+  const skCtx = skidCanvas.getContext('2d')!;
+  skCtx.clearRect(0, 0, 128, 64);
+  const skGrad = skCtx.createLinearGradient(0, 0, 128, 0);
+  skGrad.addColorStop(0.0, 'rgba(8, 10, 14, 0.0)');
+  skGrad.addColorStop(0.16, 'rgba(8, 10, 14, 0.56)');
+  skGrad.addColorStop(0.28, 'rgba(12, 14, 18, 0.32)');
+  skGrad.addColorStop(0.42, 'rgba(8, 10, 14, 0.72)');
+  skGrad.addColorStop(0.58, 'rgba(8, 10, 14, 0.72)');
+  skGrad.addColorStop(0.72, 'rgba(12, 14, 18, 0.32)');
+  skGrad.addColorStop(0.84, 'rgba(8, 10, 14, 0.56)');
+  skGrad.addColorStop(1.0, 'rgba(8, 10, 14, 0.0)');
+  skCtx.fillStyle = skGrad;
+  skCtx.fillRect(0, 0, 128, 64);
+  const skidMarkMap = configureTexture(new THREE.CanvasTexture(skidCanvas), anisotropy, true, 1, 1);
+  skidMarkMap.wrapS = THREE.ClampToEdgeWrapping;
+  skidMarkMap.wrapT = THREE.RepeatWrapping;
 
   // 8. Soft Radial Contact Shadow
   const shadCanvas = document.createElement('canvas');
@@ -225,8 +461,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   shadCanvas.height = 256;
   const shdCtx = shadCanvas.getContext('2d')!;
   const radGrad = shdCtx.createRadialGradient(128, 128, 22, 128, 128, 124);
-  radGrad.addColorStop(0, 'rgba(0, 0, 0, 0.88)');
-  radGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.48)');
+  radGrad.addColorStop(0, 'rgba(0, 0, 0, 0.84)');
+  radGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.44)');
   radGrad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
   shdCtx.fillStyle = radGrad;
   shdCtx.fillRect(0, 0, 256, 256);
@@ -234,20 +470,56 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   contactShadowMap.wrapS = THREE.ClampToEdgeWrapping;
   contactShadowMap.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 9. Smoke / Dust Soft Puff Texture
+  // 9. Multi-Octave FBM Radial Cloud Smoke Sprite (256x256, zero square edges or ring stamps)
+  const S = 256;
   const smkCanvas = document.createElement('canvas');
-  smkCanvas.width = 128;
-  smkCanvas.height = 128;
+  smkCanvas.width = S;
+  smkCanvas.height = S;
   const smCtx = smkCanvas.getContext('2d')!;
-  const smGrad = smCtx.createRadialGradient(64, 64, 6, 64, 64, 62);
-  smGrad.addColorStop(0, 'rgba(255, 255, 255, 0.9)');
-  smGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.45)');
-  smGrad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
-  smCtx.fillStyle = smGrad;
-  smCtx.fillRect(0, 0, 128, 128);
+  const smImg = smCtx.createImageData(S, S);
+  for (let y = 0; y < S; y++) {
+    const dy = (y / S - 0.5) * 2.0;
+    for (let x = 0; x < S; x++) {
+      const dx = (x / S - 0.5) * 2.0;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist >= 0.96) continue;
+      // Smooth cubic radial envelope reaching strict 0 well before canvas edges
+      const rad = Math.max(0, 1 - dist / 0.95);
+      const radialFalloff = rad * rad * (3 - 2 * rad);
+      // Multi-octave billowy turbulence
+      const cloud = periodicFbm(x / S, y / S, 4, 4, 709);
+      const detail = periodicFbm(x / S + 0.31, y / S + 0.17, 7, 3, 919);
+      const density = Math.max(0, (cloud * 0.72 + detail * 0.38 - 0.24) * 1.45);
+      const alpha = Math.max(0, Math.min(1, radialFalloff * density));
+      // Warm sunlit cloud highlight near upper-left of puff
+      const shade = Math.round(234 + (0.5 - dy * 0.28 + cloud * 0.22) * 21);
+      const idx = (y * S + x) * 4;
+      smImg.data[idx] = Math.min(255, shade + 2);
+      smImg.data[idx + 1] = Math.min(255, shade);
+      smImg.data[idx + 2] = Math.min(255, shade - 4);
+      smImg.data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  smCtx.putImageData(smImg, 0, 0);
   const smokeParticleMap = configureTexture(new THREE.CanvasTexture(smkCanvas), 1, true, 1, 1);
   smokeParticleMap.wrapS = THREE.ClampToEdgeWrapping;
   smokeParticleMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 9b. Soft Exhaust / Nitro Billboard Sprite Texture
+  const exfCanvas = document.createElement('canvas');
+  exfCanvas.width = 128;
+  exfCanvas.height = 128;
+  const exCtx = exfCanvas.getContext('2d')!;
+  const exGrad = exCtx.createRadialGradient(64, 64, 4, 64, 64, 58);
+  exGrad.addColorStop(0.0, 'rgba(235, 250, 255, 0.95)');
+  exGrad.addColorStop(0.28, 'rgba(56, 189, 248, 0.72)');
+  exGrad.addColorStop(0.62, 'rgba(14, 165, 233, 0.24)');
+  exGrad.addColorStop(1.0, 'rgba(14, 165, 233, 0.0)');
+  exCtx.fillStyle = exGrad;
+  exCtx.fillRect(0, 0, 128, 128);
+  const exhaustFlameMap = configureTexture(new THREE.CanvasTexture(exfCanvas), 1, true, 1, 1);
+  exhaustFlameMap.wrapS = THREE.ClampToEdgeWrapping;
+  exhaustFlameMap.wrapT = THREE.ClampToEdgeWrapping;
 
   // 10. Spark Star Texture
   const spkCanvas = document.createElement('canvas');
@@ -266,6 +538,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   return {
     asphaltMap,
+    asphaltNormalMap,
     asphaltRoughnessMap,
     curbMap,
     chevronSignRightMap,
@@ -274,11 +547,16 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     grassDirtMap,
     shoulderMap,
     carbonMap,
+    meshGrilleMap,
+    guardrailMap,
+    skidMarkMap,
     contactShadowMap,
     smokeParticleMap,
+    exhaustFlameMap,
     sparkParticleMap,
     dispose: () => {
       asphaltMap.dispose();
+      asphaltNormalMap.dispose();
       asphaltRoughnessMap.dispose();
       curbMap.dispose();
       chevronSignRightMap.dispose();
@@ -287,8 +565,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       grassDirtMap.dispose();
       shoulderMap.dispose();
       carbonMap.dispose();
+      meshGrilleMap.dispose();
+      guardrailMap.dispose();
+      skidMarkMap.dispose();
       contactShadowMap.dispose();
       smokeParticleMap.dispose();
+      exhaustFlameMap.dispose();
       sparkParticleMap.dispose();
     },
   };

@@ -14,13 +14,18 @@ import {
   requestRewardedAd,
   saveGameData,
   sendLifecycleMessage,
+  submitLeaderboardScore,
 } from './playgama';
+import { getPaintFinish, getRimFinish, getSpoilerStyle } from './game/garage';
 import {
   HudTelemetry,
   InputState,
   LevelId,
   MinimapRacerPoint,
+  PaintFinishId,
+  RimFinishId,
   ScreenTagProjection,
+  SpoilerStyleId,
 } from './types/racing';
 
 const INITIAL_TELEMETRY: HudTelemetry = {
@@ -35,6 +40,15 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   isBoosting: false,
   isDrifting: false,
   driftScore: 0,
+  airScore: 0,
+  bestDriftCombo: 1,
+  currentCombo: 1,
+  isAirborne: false,
+  airTime: 0,
+  ringsCollected: 0,
+  stuntBanner: null,
+  isArena: false,
+  arenaTimeRemainingMs: 120000,
   isOffTrack: false,
   isRespawning: false,
   respawnTimer: 0,
@@ -89,6 +103,7 @@ export default function App() {
 
   const [lastRaceCoins, setLastRaceCoins] = useState(0);
   const [lastRaceScore, setLastRaceScore] = useState(0);
+  const [leaderboardStatus, setLeaderboardStatus] = useState<'idle' | 'submitted' | 'unavailable' | 'failed'>('idle');
   const [rewardAdClaimed, setRewardAdClaimed] = useState(false);
   const [rewardAdLoading, setRewardAdLoading] = useState(false);
   const raceFinishHandledRef = useRef(false);
@@ -142,23 +157,130 @@ export default function App() {
     [updateSaveData]
   );
 
+  const handleSelectOrBuyPaint = useCallback(
+    (id: PaintFinishId) => {
+      const current = saveDataRef.current;
+      const unlocked = current.unlockedPaints.includes(id);
+      if (!unlocked) {
+        const cost = getPaintFinish(id).cost;
+        if (current.coins < cost) return;
+        const nextSave: GameSaveData = {
+          ...current,
+          coins: current.coins - cost,
+          unlockedPaints: [...current.unlockedPaints, id],
+          equippedPaint: id,
+        };
+        updateSaveData(nextSave, true);
+        engineRef.current?.applyCustomization({
+          paintId: nextSave.equippedPaint,
+          spoilerId: nextSave.equippedSpoiler,
+          rimId: nextSave.equippedRim,
+        });
+        return;
+      }
+      const nextSave: GameSaveData = { ...current, equippedPaint: id };
+      updateSaveData(nextSave, true);
+      engineRef.current?.applyCustomization({
+        paintId: nextSave.equippedPaint,
+        spoilerId: nextSave.equippedSpoiler,
+        rimId: nextSave.equippedRim,
+      });
+    },
+    [updateSaveData]
+  );
+
+  const handleSelectOrBuySpoiler = useCallback(
+    (id: SpoilerStyleId) => {
+      const current = saveDataRef.current;
+      const unlocked = current.unlockedSpoilers.includes(id);
+      if (!unlocked) {
+        const cost = getSpoilerStyle(id).cost;
+        if (current.coins < cost) return;
+        const nextSave: GameSaveData = {
+          ...current,
+          coins: current.coins - cost,
+          unlockedSpoilers: [...current.unlockedSpoilers, id],
+          equippedSpoiler: id,
+        };
+        updateSaveData(nextSave, true);
+        engineRef.current?.applyCustomization({
+          paintId: nextSave.equippedPaint,
+          spoilerId: nextSave.equippedSpoiler,
+          rimId: nextSave.equippedRim,
+        });
+        return;
+      }
+      const nextSave: GameSaveData = { ...current, equippedSpoiler: id };
+      updateSaveData(nextSave, true);
+      engineRef.current?.applyCustomization({
+        paintId: nextSave.equippedPaint,
+        spoilerId: nextSave.equippedSpoiler,
+        rimId: nextSave.equippedRim,
+      });
+    },
+    [updateSaveData]
+  );
+
+  const handleSelectOrBuyRim = useCallback(
+    (id: RimFinishId) => {
+      const current = saveDataRef.current;
+      const unlocked = current.unlockedRims.includes(id);
+      if (!unlocked) {
+        const cost = getRimFinish(id).cost;
+        if (current.coins < cost) return;
+        const nextSave: GameSaveData = {
+          ...current,
+          coins: current.coins - cost,
+          unlockedRims: [...current.unlockedRims, id],
+          equippedRim: id,
+        };
+        updateSaveData(nextSave, true);
+        engineRef.current?.applyCustomization({
+          paintId: nextSave.equippedPaint,
+          spoilerId: nextSave.equippedSpoiler,
+          rimId: nextSave.equippedRim,
+        });
+        return;
+      }
+      const nextSave: GameSaveData = { ...current, equippedRim: id };
+      updateSaveData(nextSave, true);
+      engineRef.current?.applyCustomization({
+        paintId: nextSave.equippedPaint,
+        spoilerId: nextSave.equippedSpoiler,
+        rimId: nextSave.equippedRim,
+      });
+    },
+    [updateSaveData]
+  );
+
+  const handleGarageToggle = useCallback((open: boolean) => {
+    engineRef.current?.setGaragePreview(open);
+  }, []);
+
+  const handleFinishArena = useCallback(() => {
+    engineRef.current?.finishStuntSession();
+  }, []);
+
   const handleStartRace = useCallback(() => {
     if (touchControlsEnabled && document.fullscreenEnabled && !document.fullscreenElement) {
       void document.documentElement.requestFullscreen().catch(() => {});
     }
     applyInput(INITIAL_INPUT);
     raceFinishHandledRef.current = false;
+    setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
+    engineRef.current?.setGaragePreview(false);
     engineRef.current?.startRace();
   }, [applyInput, touchControlsEnabled]);
 
   const handleNextLevel = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    const nextId = Math.min(3, telemetry.levelId + 1) as LevelId;
+    const nextId = Math.min(4, telemetry.levelId + 1) as LevelId;
     if (!saveDataRef.current.unlockedLevels.includes(nextId)) return;
     raceFinishHandledRef.current = false;
+    setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
     engine.setLevel(nextId);
@@ -168,6 +290,7 @@ export default function App() {
 
   const handleReturnToMenu = useCallback(() => {
     raceFinishHandledRef.current = false;
+    setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
     engineRef.current?.returnToMenu();
@@ -236,6 +359,11 @@ export default function App() {
     void loadSaveData().then((loaded) => {
       if (cancelled) return;
       engine.setUserMuted(loaded.muted);
+      engine.applyCustomization({
+        paintId: loaded.equippedPaint,
+        spoilerId: loaded.equippedSpoiler,
+        rimId: loaded.equippedRim,
+      });
       saveDataRef.current = loaded;
       saveLoadedRef.current = true;
       setSaveData(loaded);
@@ -328,18 +456,26 @@ export default function App() {
     if (raceFinishHandledRef.current) return;
     raceFinishHandledRef.current = true;
 
+    const raceBonus = telemetry.isArena ? 0 : Math.max(1, 7 - telemetry.position) * 50;
     const earnedCoins =
-      Math.max(1, 7 - telemetry.position) * 50 + Math.round(telemetry.driftScore * 0.15);
-    const timeBonus = Math.max(0, Math.round((180000 - telemetry.totalTimeMs) / 50));
-    const raceScore = Math.max(1, 7 - telemetry.position) * 500 + telemetry.driftScore + timeBonus;
+      raceBonus +
+      Math.round(telemetry.driftScore * 0.15) +
+      Math.round(telemetry.airScore * 0.18) +
+      telemetry.ringsCollected * 25;
+    const timeBonus = telemetry.isArena
+      ? 0
+      : Math.max(0, Math.round((180000 - telemetry.totalTimeMs) / 50));
+    const positionScore = telemetry.isArena ? 0 : Math.max(1, 7 - telemetry.position) * 500;
+    const totalScore = positionScore + telemetry.driftScore + telemetry.airScore + timeBonus;
 
-    setLastRaceCoins(earnedCoins);
-    setLastRaceScore(raceScore);
+    setLastRaceCoins(Math.max(25, earnedCoins));
+    setLastRaceScore(totalScore);
     setRewardAdClaimed(false);
 
     const current = saveDataRef.current;
     const nextUnlockedSet = new Set<LevelId>(current.unlockedLevels);
-    if (telemetry.levelId < 3) {
+    nextUnlockedSet.add(4);
+    if (!telemetry.isArena && telemetry.levelId < 3) {
       nextUnlockedSet.add((telemetry.levelId + 1) as LevelId);
     }
     const unlockedLevels = Array.from(nextUnlockedSet).sort((a, b) => a - b) as LevelId[];
@@ -347,16 +483,25 @@ export default function App() {
     const nextSave: GameSaveData = {
       ...current,
       unlockedLevels,
-      coins: current.coins + earnedCoins,
-      bestScore: Math.max(current.bestScore, raceScore),
+      coins: current.coins + Math.max(25, earnedCoins),
+      bestScore: Math.max(current.bestScore, totalScore),
+      bestDriftCombo: Math.max(current.bestDriftCombo, telemetry.bestDriftCombo),
+      bestAirScore: Math.max(current.bestAirScore, telemetry.airScore),
     };
 
     updateSaveData(nextSave, true);
+    void submitLeaderboardScore(totalScore).then((status) => {
+      setLeaderboardStatus(status);
+    });
     requestInterstitialAd();
   }, [
     telemetry.phase,
     telemetry.position,
     telemetry.driftScore,
+    telemetry.airScore,
+    telemetry.bestDriftCombo,
+    telemetry.ringsCollected,
+    telemetry.isArena,
     telemetry.totalTimeMs,
     telemetry.levelId,
     updateSaveData,
@@ -453,6 +598,7 @@ export default function App() {
           saveData={saveData}
           lastRaceCoins={lastRaceCoins}
           lastRaceScore={lastRaceScore}
+          leaderboardStatus={leaderboardStatus}
           rewardAdClaimed={rewardAdClaimed}
           rewardAdLoading={rewardAdLoading}
           rewardedAdsSupported={rewardedAdsSupported}
@@ -461,6 +607,11 @@ export default function App() {
           minimapRef={minimapRef}
           onSelectLevel={handleSelectLevel}
           onUnlockLevelWithCoins={handleUnlockLevelWithCoins}
+          onSelectOrBuyPaint={handleSelectOrBuyPaint}
+          onSelectOrBuySpoiler={handleSelectOrBuySpoiler}
+          onSelectOrBuyRim={handleSelectOrBuyRim}
+          onGarageToggle={handleGarageToggle}
+          onFinishArena={handleFinishArena}
           onStartRace={handleStartRace}
           onNextLevel={handleNextLevel}
           onReturnToMenu={handleReturnToMenu}

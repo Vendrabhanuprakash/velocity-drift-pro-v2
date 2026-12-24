@@ -130,8 +130,8 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(({ trackOutline, 
   }, [trackOutline]);
 
   return (
-    <div className="bg-slate-950/80 border border-white/15 rounded-xl p-2 shadow-lg">
-      <div className="flex items-center justify-between px-1 pb-1 text-[11px] font-medium tracking-wide text-slate-300">
+    <div className="bg-slate-950/80 border border-white/15 rounded-xl p-1.5 sm:p-2 shadow-lg max-w-full">
+      <div className="flex items-center justify-between gap-2 px-0.5 sm:px-1 pb-0.5 sm:pb-1 text-[9px] sm:text-[11px] font-medium tracking-wide text-slate-300 whitespace-nowrap">
         <span>Circuit Radar</span>
         <span className="text-sky-400 font-mono-hud">{trackLengthKm.toFixed(1)} KM</span>
       </div>
@@ -139,7 +139,7 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(({ trackOutline, 
         ref={canvasRef}
         width={176}
         height={138}
-        className="block rounded-lg bg-slate-900/70"
+        className="block rounded-lg bg-slate-900/70 w-[104px] h-[82px] min-[420px]:w-[122px] min-[420px]:h-[96px] sm:w-[176px] sm:h-[138px]"
       />
     </div>
   );

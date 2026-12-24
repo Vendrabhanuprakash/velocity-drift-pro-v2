@@ -2,12 +2,34 @@ export type CameraMode = 'chase' | 'cockpit';
 
 export type RacePhase = 'menu' | 'countdown' | 'racing' | 'paused' | 'finished';
 
-export type LevelId = 1 | 2 | 3;
+export type LevelId = 1 | 2 | 3 | 4;
+
+export type LevelDifficulty = 'Easy' | 'Medium' | 'Hard' | 'Stunt';
+
+export type PaintFinishId =
+  | 'midnight_blue'
+  | 'crimson_pearl'
+  | 'emerald_carbon'
+  | 'solar_gold'
+  | 'obsidian_stealth'
+  | 'glacier_white'
+  | 'sunset_orange'
+  | 'cyber_violet';
+
+export type SpoilerStyleId = 'gt_wing' | 'ducktail' | 'twin_pylon';
+
+export type RimFinishId = 'gunmetal' | 'satin_gold' | 'chrome';
+
+export interface CarCustomization {
+  paintId: PaintFinishId;
+  spoilerId: SpoilerStyleId;
+  rimId: RimFinishId;
+}
 
 export interface LevelConfig {
   id: LevelId;
   name: string;
-  difficulty: 'Easy' | 'Medium' | 'Hard';
+  difficulty: LevelDifficulty;
   subtitle: string;
   description: string;
   roadHalfWidth: number;
@@ -24,7 +46,8 @@ export interface LevelConfig {
   hemiSkyHex: number;
   hemiGroundHex: number;
   hemiIntensity: number;
-  theme: 'coastal' | 'canyon' | 'alpine';
+  theme: 'coastal' | 'canyon' | 'alpine' | 'arena';
+  isArena?: boolean;
 }
 
 export interface InputState {
@@ -72,7 +95,7 @@ export interface ScreenTagProjection {
 export interface HudTelemetry {
   levelId: LevelId;
   levelName: string;
-  levelDifficulty: 'Easy' | 'Medium' | 'Hard';
+  levelDifficulty: LevelDifficulty;
   trackLengthKm: number;
   speedKmh: number;
   gear: number;
@@ -81,6 +104,15 @@ export interface HudTelemetry {
   isBoosting: boolean;
   isDrifting: boolean;
   driftScore: number;
+  airScore: number;
+  bestDriftCombo: number;
+  currentCombo: number;
+  isAirborne: boolean;
+  airTime: number;
+  ringsCollected: number;
+  stuntBanner: string | null;
+  isArena: boolean;
+  arenaTimeRemainingMs: number;
   isOffTrack: boolean;
   isRespawning: boolean;
   respawnTimer: number;

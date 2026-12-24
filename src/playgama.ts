@@ -1,5 +1,6 @@
 import { version } from '../package.json';
-import { LevelId } from './types/racing';
+import { LevelId, PaintFinishId, RimFinishId, SpoilerStyleId } from './types/racing';
+import { PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES } from './game/garage';
 
 export interface GameSaveData {
   unlockedLevels: LevelId[];
@@ -7,17 +8,36 @@ export interface GameSaveData {
   bestScore: number;
   muted: boolean;
   oneHanded: boolean;
+  unlockedPaints: PaintFinishId[];
+  equippedPaint: PaintFinishId;
+  unlockedSpoilers: SpoilerStyleId[];
+  equippedSpoiler: SpoilerStyleId;
+  unlockedRims: RimFinishId[];
+  equippedRim: RimFinishId;
+  bestDriftCombo: number;
+  bestAirScore: number;
 }
 
 export const DEFAULT_SAVE_DATA: GameSaveData = {
-  unlockedLevels: [1],
+  unlockedLevels: [1, 4],
   coins: 0,
   bestScore: 0,
   muted: false,
   oneHanded: false,
+  unlockedPaints: ['midnight_blue'],
+  equippedPaint: 'midnight_blue',
+  unlockedSpoilers: ['gt_wing'],
+  equippedSpoiler: 'gt_wing',
+  unlockedRims: ['gunmetal'],
+  equippedRim: 'gunmetal',
+  bestDriftCombo: 0,
+  bestAirScore: 0,
 };
 
 const SAVE_KEY = 'velocity_drift_pro_save_v1';
+const VALID_PAINTS = new Set<PaintFinishId>(PAINT_FINISHES.map((p) => p.id));
+const VALID_SPOILERS = new Set<SpoilerStyleId>(SPOILER_STYLES.map((s) => s.id));
+const VALID_RIMS = new Set<RimFinishId>(RIM_FINISHES.map((r) => r.id));
 let gameReadySent = false;
 let rewardedRequestActive = false;
 
@@ -32,14 +52,69 @@ function sanitizeSaveData(value: unknown): GameSaveData {
     ? Array.from(
         new Set(
           value.unlockedLevels.filter(
-            (level): level is LevelId => level === 1 || level === 2 || level === 3
+            (level): level is LevelId => level === 1 || level === 2 || level === 3 || level === 4
           )
         )
       )
-    : [1];
+    : [1, 4];
 
   if (!unlockedLevels.includes(1)) unlockedLevels.unshift(1);
+  if (!unlockedLevels.includes(4)) unlockedLevels.push(4);
   unlockedLevels.sort((a, b) => a - b);
+
+  const unlockedPaints: PaintFinishId[] = Array.isArray(value.unlockedPaints)
+    ? Array.from(
+        new Set(
+          value.unlockedPaints.filter((id): id is PaintFinishId =>
+            typeof id === 'string' && VALID_PAINTS.has(id as PaintFinishId)
+          )
+        )
+      )
+    : ['midnight_blue'];
+  if (!unlockedPaints.includes('midnight_blue')) unlockedPaints.unshift('midnight_blue');
+
+  const equippedPaint: PaintFinishId =
+    typeof value.equippedPaint === 'string' &&
+    VALID_PAINTS.has(value.equippedPaint as PaintFinishId) &&
+    unlockedPaints.includes(value.equippedPaint as PaintFinishId)
+      ? (value.equippedPaint as PaintFinishId)
+      : 'midnight_blue';
+
+  const unlockedSpoilers: SpoilerStyleId[] = Array.isArray(value.unlockedSpoilers)
+    ? Array.from(
+        new Set(
+          value.unlockedSpoilers.filter((id): id is SpoilerStyleId =>
+            typeof id === 'string' && VALID_SPOILERS.has(id as SpoilerStyleId)
+          )
+        )
+      )
+    : ['gt_wing'];
+  if (!unlockedSpoilers.includes('gt_wing')) unlockedSpoilers.unshift('gt_wing');
+
+  const equippedSpoiler: SpoilerStyleId =
+    typeof value.equippedSpoiler === 'string' &&
+    VALID_SPOILERS.has(value.equippedSpoiler as SpoilerStyleId) &&
+    unlockedSpoilers.includes(value.equippedSpoiler as SpoilerStyleId)
+      ? (value.equippedSpoiler as SpoilerStyleId)
+      : 'gt_wing';
+
+  const unlockedRims: RimFinishId[] = Array.isArray(value.unlockedRims)
+    ? Array.from(
+        new Set(
+          value.unlockedRims.filter((id): id is RimFinishId =>
+            typeof id === 'string' && VALID_RIMS.has(id as RimFinishId)
+          )
+        )
+      )
+    : ['gunmetal'];
+  if (!unlockedRims.includes('gunmetal')) unlockedRims.unshift('gunmetal');
+
+  const equippedRim: RimFinishId =
+    typeof value.equippedRim === 'string' &&
+    VALID_RIMS.has(value.equippedRim as RimFinishId) &&
+    unlockedRims.includes(value.equippedRim as RimFinishId)
+      ? (value.equippedRim as RimFinishId)
+      : 'gunmetal';
 
   return {
     unlockedLevels,
@@ -52,6 +127,20 @@ function sanitizeSaveData(value: unknown): GameSaveData {
     bestScore:
       typeof value.bestScore === 'number' && Number.isFinite(value.bestScore)
         ? Math.max(0, Math.floor(value.bestScore))
+        : 0,
+    unlockedPaints,
+    equippedPaint,
+    unlockedSpoilers,
+    equippedSpoiler,
+    unlockedRims,
+    equippedRim,
+    bestDriftCombo:
+      typeof value.bestDriftCombo === 'number' && Number.isFinite(value.bestDriftCombo)
+        ? Math.max(0, Math.floor(value.bestDriftCombo))
+        : 0,
+    bestAirScore:
+      typeof value.bestAirScore === 'number' && Number.isFinite(value.bestAirScore)
+        ? Math.max(0, Math.floor(value.bestAirScore))
         : 0,
   };
 }
@@ -66,17 +155,36 @@ export async function loadSaveData(): Promise<GameSaveData> {
     const value = stored[0];
     // Some Bridge adapters return JSON as an already decoded object.
     if (typeof value === 'string' && value.trim()) return sanitizeSaveData(JSON.parse(value));
-    return sanitizeSaveData(value);
+    if (value !== null && value !== undefined) return sanitizeSaveData(value);
   } catch (error) {
     console.error('Unable to load saved game progress from Playgama Storage.', error);
-    return { ...DEFAULT_SAVE_DATA };
   }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const localRaw = localStorage.getItem(SAVE_KEY);
+      if (localRaw && localRaw.trim()) {
+        return sanitizeSaveData(JSON.parse(localRaw));
+      }
+    }
+  } catch {
+    // Ignore localStorage failures in restricted iframes.
+  }
+
+  return { ...DEFAULT_SAVE_DATA };
 }
 
 let pendingSave = Promise.resolve();
 
 export function saveGameData(data: GameSaveData): Promise<void> {
   const snapshot = JSON.stringify(sanitizeSaveData(data));
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SAVE_KEY, snapshot);
+    }
+  } catch {
+    // Ignore localStorage quota/restriction errors.
+  }
   // Serialize meaningful updates so a slower previous write cannot replace newer progress.
   pendingSave = pendingSave.then(async () => {
     await bridge.storage.set([SAVE_KEY], [snapshot]);
@@ -223,3 +331,44 @@ export function createRacePerformanceSampler(): (timestamp: number, active: bool
     durations = [];
   };
 }
+
+export async function submitLeaderboardScore(
+  score: number,
+  leaderboardName = 'velocity_drift_high_score'
+): Promise<'submitted' | 'unavailable' | 'failed'> {
+  const cleanScore = Math.max(0, Math.round(score));
+  if (cleanScore <= 0) return 'unavailable';
+
+  try {
+    const bridgeAny = bridge as unknown as {
+      leaderboards?: {
+        isSupported?: boolean;
+        setScore?: (idOrOptions: unknown, maybeScore?: number) => Promise<unknown>;
+      };
+      leaderboard?: {
+        isSupported?: boolean;
+        setScore?: (options: unknown) => Promise<unknown>;
+      };
+    };
+
+    const api = bridgeAny.leaderboards;
+    if (api && typeof api.setScore === 'function') {
+      if (api.isSupported === false) return 'unavailable';
+      await api.setScore(leaderboardName, cleanScore);
+      return 'submitted';
+    }
+
+    const legacyApi = bridgeAny.leaderboard;
+    if (legacyApi && typeof legacyApi.setScore === 'function') {
+      if (legacyApi.isSupported === false) return 'unavailable';
+      await legacyApi.setScore({ id: leaderboardName, score: cleanScore });
+      return 'submitted';
+    }
+
+    return 'unavailable';
+  } catch (error) {
+    console.warn('Unable to submit Playgama leaderboard score.', error);
+    return 'failed';
+  }
+}
+

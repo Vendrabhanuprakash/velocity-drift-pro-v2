@@ -55,8 +55,10 @@
 }
 
 .game-hud {
-  padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right))
-    max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
+  padding: max(0.75rem, calc(env(safe-area-inset-top, 0px) + 0.5rem))
+    max(0.625rem, calc(env(safe-area-inset-right, 0px) + 0.5rem))
+    max(0.625rem, calc(env(safe-area-inset-bottom, 0px) + 0.5rem))
+    max(0.625rem, calc(env(safe-area-inset-left, 0px) + 0.5rem));
 }
 
 .game-panel { touch-action: pan-y; }
@@ -85,11 +87,8 @@
 }
 
 @media (max-width: 479px) {
-  .race-tools canvas { width: 87px; height: auto; }
-  .race-tools > :first-child { max-width: 115px; padding-inline: 0.35rem; }
-  .race-tools > :first-child > div { gap: 0.15rem; flex-wrap: wrap; }
-  .race-tools button { padding-inline: 0.35rem; }
+  .race-tools button { padding-inline: 0.4rem; }
   .race-stats > :first-child { gap: 0.25rem; }
   .race-stats > :first-child > div { padding-inline: 0.45rem; }
-  .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.25rem 0.65rem; padding-inline: 0.45rem; }
+  .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.2rem 0.55rem; padding-inline: 0.45rem; }
 }
