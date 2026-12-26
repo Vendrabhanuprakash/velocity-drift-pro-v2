@@ -44,9 +44,20 @@ export type UnderglowId =
   | 'crimson_pulse'
   | 'cyber_violet';
 
-export type GarageFocusPart = 'hero' | 'paint' | 'spoiler' | 'rim' | 'underglow';
+export type CarId =
+  | 'veloce_s7'
+  | 'vortex_r35'
+  | 'apex_gt9'
+  | 'titan_v8'
+  | 'sakura_rz'
+  | 'stallion_500'
+  | 'vector_tr'
+  | 'solstice_rf';
+
+export type GarageFocusPart = 'hero' | 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow';
 
 export interface CarCustomization {
+  carId?: CarId;
   paintId: PaintFinishId;
   spoilerId: SpoilerStyleId;
   rimId: RimFinishId;
@@ -156,6 +167,17 @@ export interface HudTelemetry {
   isOffTrack: boolean;
   isRespawning: boolean;
   respawnTimer: number;
+  nextRingAngle?: number | null; // radians relative to player heading (0 = straight ahead)
+  nextRingDist?: number | null;  // meters to nearest ready Nitro ring
+  foundrySector?: 'yard' | 'mid' | 'sky';
+  foundryGrounded?: number;
+  foundryAltitudeM?: number;
+  foundryEvent?: string | null;
+  foundryDriftSec?: number;
+  foundryNearMisses?: number;
+  foundryCleanLandings?: number;
+  foundryChain?: number;
+  foundryMultiplier?: number;
   sharpTurnAlert: 'left' | 'right' | null;
   lap: number;
   totalLaps: number;

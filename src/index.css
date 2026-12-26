@@ -115,3 +115,89 @@
   .race-stats > :first-child > div { padding-inline: 0.35rem; font-size: 0.65rem; }
   .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.15rem 0.4rem; padding-inline: 0.35rem; }
 }
+
+/* Scoped Skyline Foundry Stunt Arena HUD styles (no backdrop-filter over WebGL) */
+.stunt-arena-sectors {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+  background: rgba(16, 35, 46, 0.88);
+  border: 1px solid rgba(82, 107, 119, 0.72);
+  border-top: 2px solid #ffc34d;
+  border-radius: 0.5rem;
+  padding: 0.25rem;
+  box-shadow: 0 6px 16px rgba(10, 26, 36, 0.35);
+}
+
+.stunt-arena-sector-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.45rem;
+  border-radius: 0.35rem;
+  border: 1px solid rgba(82, 109, 121, 0.65);
+  background: rgba(23, 44, 55, 0.9);
+  color: #e6f1f5;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.stunt-arena-sector-btn:hover {
+  background: rgba(54, 85, 100, 0.95);
+}
+
+.stunt-arena-sector-btn:focus-visible {
+  outline: 2px solid #ffc34d;
+  outline-offset: 2px;
+}
+
+.stunt-arena-sector-btn.is-active {
+  border-color: #ffc34d;
+  background: rgba(52, 67, 57, 0.95);
+  color: #fef3c7;
+}
+
+.stunt-arena-sector-idx {
+  color: #ffc34d;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.stunt-arena-contact {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: #a9c4cf;
+}
+
+.stunt-arena-wheel-pip {
+  width: 4px;
+  height: 9px;
+  border-radius: 1px;
+  background: #50616a;
+}
+
+.stunt-arena-wheel-pip.is-on {
+  background: #85eac5;
+}
+
+.stunt-arena-event {
+  color: #7de7f5;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+@media (max-width: 639px) {
+  .stunt-arena-sector-btn {
+    padding: 0.22rem 0.35rem;
+    font-size: 9px;
+  }
+}
+

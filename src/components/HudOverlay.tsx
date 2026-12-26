@@ -13,6 +13,7 @@ import {
   Lock,
   MapPin,
   Moon,
+  Navigation,
   Pause,
   Play,
   RotateCcw,
@@ -30,6 +31,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  CarId,
   GameMode,
   GarageFocusPart,
   HudTelemetry,
@@ -45,7 +47,9 @@ import {
 } from '../types/racing';
 import { LEVEL_LIST } from '../game/levels';
 import {
+  CAR_ROSTER,
   computeCarStats,
+  getCarSpec,
   PAINT_FINISHES,
   RIM_FINISHES,
   SPOILER_STYLES,
@@ -53,6 +57,7 @@ import {
 } from '../game/garage';
 import { getModeLabel, LANGUAGE_LABELS, TRANSLATIONS } from '../game/i18n';
 import { getDailyCrateReward, getMissionByIndex, getTodayKey } from '../game/missions';
+import { FOUNDRY_SECTOR_META, type FoundrySector } from '../game/stuntArena/arena';
 import { Minimap, MinimapHandle } from './Minimap';
 import { GameSaveData } from '../playgama';
 
@@ -79,17 +84,19 @@ interface HudOverlayProps {
   minimapRef: React.RefObject<MinimapHandle | null>;
   onSelectLevel: (levelId: LevelId) => void;
   onUnlockLevelWithCoins: (levelId: LevelId) => void;
+  onSelectOrBuyCar: (id: CarId) => void;
   onSelectOrBuyPaint: (id: PaintFinishId) => void;
   onSelectOrBuySpoiler: (id: SpoilerStyleId) => void;
   onSelectOrBuyRim: (id: RimFinishId) => void;
   onSelectOrBuyUnderglow: (id: UnderglowId) => void;
+  onPreviewCar: (id: CarId) => void;
   onPreviewPaint: (id: PaintFinishId) => void;
   onPreviewSpoiler: (id: SpoilerStyleId) => void;
   onPreviewRim: (id: RimFinishId) => void;
   onPreviewUnderglow: (id: UnderglowId) => void;
   onRevertPreview: () => void;
   onGarageFocus: (part: GarageFocusPart) => void;
-  onTrialGarageItem: (kind: 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => void;
+  onTrialGarageItem: (kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => void;
   onGarageToggle: (open: boolean) => void;
   onFinishArena: () => void;
   onStartRace: () => void;
@@ -107,6 +114,7 @@ interface HudOverlayProps {
   onWatchReviveAd: () => void;
   onDismissRevive: () => void;
   onInstantReset: () => void;
+  onSelectFoundrySector?: (sector: FoundrySector) => void;
   onSlowMoHold: (active: boolean) => void;
   onWatchRewardedAd: () => void;
   onInputChange: (partial: Partial<InputState>) => void;
@@ -165,10 +173,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   minimapRef,
   onSelectLevel,
   onUnlockLevelWithCoins,
+  onSelectOrBuyCar,
   onSelectOrBuyPaint,
   onSelectOrBuySpoiler,
   onSelectOrBuyRim,
   onSelectOrBuyUnderglow,
+  onPreviewCar,
   onPreviewPaint,
   onPreviewSpoiler,
   onPreviewRim,
@@ -193,6 +203,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onWatchReviveAd,
   onDismissRevive,
   onInstantReset,
+  onSelectFoundrySector,
   onSlowMoHold,
   onWatchRewardedAd,
   onInputChange,
@@ -220,9 +231,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const [showDrivingTip, setShowDrivingTip] = React.useState(true);
   const [menuTab, setMenuTab] = React.useState<'circuits' | 'garage'>('circuits');
   const [garageFocus, setGarageFocus] = React.useState<GarageFocusPart>('hero');
-  const [garagePartTab, setGaragePartTab] = React.useState<'paint' | 'spoiler' | 'rim' | 'underglow'>('paint');
+  const [garagePartTab, setGaragePartTab] = React.useState<'car' | 'paint' | 'spoiler' | 'rim' | 'underglow'>('car');
   const [previewedItem, setPreviewedItem] = React.useState<{
-    kind: 'paint' | 'spoiler' | 'rim' | 'underglow';
+    kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow';
     id: string;
     name: string;
     cost: number;
@@ -233,13 +244,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     onGarageFocus(part);
   };
 
-  const switchGaragePartTab = (tab: 'paint' | 'spoiler' | 'rim' | 'underglow') => {
+  const switchGaragePartTab = (tab: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow') => {
     if (previewedItem && previewedItem.kind !== tab) {
       setPreviewedItem(null);
       onRevertPreview();
     }
     setGaragePartTab(tab);
-    focusPart(tab);
+    focusPart(tab === 'car' ? 'hero' : tab);
   };
 
   const switchMenuTab = (next: 'circuits' | 'garage') => {
@@ -248,16 +259,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       setPreviewedItem(null);
       onRevertPreview();
     }
-    setGaragePartTab('paint');
+    setGaragePartTab('car');
     setGarageFocus('hero');
     onGarageToggle(next === 'garage');
   };
 
+  const unlockedCars = saveData.unlockedCars || ['veloce_s7'];
+  const equippedCar: CarId = saveData.equippedCar || 'veloce_s7';
+  const activeCarId: CarId =
+    previewedItem?.kind === 'car' ? (previewedItem.id as CarId) : equippedCar;
+  const activeCarSpec = getCarSpec(activeCarId);
   const activeSpoilerId: SpoilerStyleId =
     previewedItem?.kind === 'spoiler' ? (previewedItem.id as SpoilerStyleId) : saveData.equippedSpoiler;
   const activeRimId: RimFinishId =
     previewedItem?.kind === 'rim' ? (previewedItem.id as RimFinishId) : saveData.equippedRim;
-  const carStats = computeCarStats(activeSpoilerId, activeRimId);
+  const carStats = computeCarStats(activeSpoilerId, activeRimId, activeCarId);
   const unlockedUnderglows = saveData.unlockedUnderglows || ['none'];
   const equippedUnderglow: UnderglowId = saveData.equippedUnderglow || 'none';
 
@@ -335,61 +351,66 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   const utilityButtons = (
     <div className="flex items-center gap-1 sm:gap-1.5">
-      {telemetry.phase === 'racing' && (
-        <>
+      {telemetry.phase === 'racing' &&
+        (telemetry.isAirborne || telemetry.isDrifting || telemetry.slowMoActive) && (
           <button
             type="button"
-            onClick={onInstantReset}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-[11px] font-semibold text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            title="Reset Car (R)"
+            onPointerDown={() => onSlowMoHold(true)}
+            onPointerUp={() => onSlowMoHold(false)}
+            onPointerLeave={() => onSlowMoHold(false)}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              telemetry.slowMoActive
+                ? 'bg-cyan-400 border-cyan-200 text-slate-950'
+                : 'bg-slate-950/72 border-cyan-400/35 text-cyan-300'
+            }`}
+            title="Slow-Mo (B)"
           >
-            <RotateCcw className="w-3 h-3" />
-            <span className="hidden sm:inline">{!touchControlsEnabled ? 'R' : 'Reset'}</span>
+            <Clock className="w-3 h-3" />
+            <span>{touchControlsEnabled ? 'Slow' : 'B'}</span>
           </button>
-          {(telemetry.isAirborne || telemetry.isDrifting || telemetry.slowMoActive) && (
+        )}
+
+      {/* Unified compact one-click Respawn [R] + Camera [C] pill */}
+      <div className="flex items-center rounded-full bg-slate-950/72 border border-white/12 p-0.5 shadow-lg">
+        {telemetry.phase === 'racing' && (
+          <>
             <button
               type="button"
-              onPointerDown={() => onSlowMoHold(true)}
-              onPointerUp={() => onSlowMoHold(false)}
-              onPointerLeave={() => onSlowMoHold(false)}
-              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                telemetry.slowMoActive
-                  ? 'bg-cyan-500 border-cyan-200 text-slate-950'
-                  : 'bg-slate-950/85 border-cyan-400/40 text-cyan-300'
-              }`}
-              title="Slow-Mo (B)"
+              onClick={onInstantReset}
+              className="flex items-center gap-1 px-2 py-1 rounded-full hover:bg-white/10 text-[11px] font-semibold text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Respawn Car (R)"
             >
-              <Clock className="w-3 h-3" />
-              <span>{touchControlsEnabled ? 'Slow' : 'B'}</span>
+              <RotateCcw className="w-3 h-3" />
+              <span className="font-mono-hud">{!touchControlsEnabled ? 'R' : 'Reset'}</span>
             </button>
-          )}
-        </>
-      )}
-
-      <button
-        type="button"
-        onClick={onToggleCamera}
-        className="flex items-center gap-1 sm:gap-1.5 px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-[11px] sm:text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        title={touchControlsEnabled ? 'Cycle Camera View' : 'Cycle Camera View (C)'}
-      >
-        <Camera className="w-3.5 h-3.5 text-sky-400" />
-        <span>
-          {cameraLabel}
-          {!touchControlsEnabled && ' [C]'}
-        </span>
-      </button>
+            <span className="h-3.5 w-px bg-white/15 shrink-0" />
+          </>
+        )}
+        <button
+          type="button"
+          onClick={onToggleCamera}
+          className="flex items-center gap-1 px-2.5 py-1 rounded-full hover:bg-white/10 text-[11px] font-semibold text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          title={touchControlsEnabled ? 'Cycle Camera View' : 'Cycle Camera View (C)'}
+        >
+          <Camera className="w-3 h-3 text-sky-400" />
+          <span>
+            {cameraLabel}
+            {!touchControlsEnabled && <span className="text-slate-400 ml-1 font-mono-hud">C</span>}
+          </span>
+        </button>
+      </div>
 
       <button
         type="button"
         onClick={onToggleMute}
-        className="flex items-center justify-center p-1.5 sm:p-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-white transition-colors cursor-pointer"
+        className="flex items-center justify-center p-1.5 sm:p-2 rounded-full bg-slate-950/72 hover:bg-slate-900/90 border border-white/12 text-white transition-colors cursor-pointer"
         aria-label={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
         title={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
       >
         {telemetry.audioMuted ? (
-          <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-400" />
+          <VolumeX className="w-3.5 h-3.5 text-rose-400" />
         ) : (
-          <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
+          <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
         )}
       </button>
 
@@ -397,14 +418,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <button
           type="button"
           onClick={onTogglePause}
-          className="flex items-center justify-center p-1.5 sm:p-2 rounded-lg bg-slate-950/85 hover:bg-slate-900 border border-white/15 text-white transition-colors cursor-pointer"
+          className="flex items-center justify-center p-1.5 sm:p-2 rounded-full bg-slate-950/72 hover:bg-slate-900/90 border border-white/12 text-white transition-colors cursor-pointer"
           aria-label={telemetry.phase === 'paused' ? 'Resume Race' : 'Pause Race'}
           title={touchControlsEnabled ? 'Pause / Resume' : 'Pause / Resume (P)'}
         >
           {telemetry.phase === 'paused' ? (
-            <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+            <Play className="w-3.5 h-3.5 text-amber-400" />
           ) : (
-            <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
+            <Pause className="w-3.5 h-3.5 text-white" />
           )}
         </button>
       )}
@@ -429,22 +450,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {/* Top-Left: Position/Lap (or Arena Stunt Clock & Live Combos) */}
             <div className="race-stats flex min-w-0 flex-1 sm:flex-initial flex-col gap-1 sm:gap-2 scale-[0.84] min-[420px]:scale-[0.9] sm:scale-100 origin-top-left">
               {telemetry.isArena || telemetry.gameMode === 'trick' ? (
-                <div className="flex items-stretch gap-1.5 sm:gap-3">
-                  <div className="bg-slate-950/85 border border-cyan-400/40 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center shrink-0">
-                    <span className="text-[9px] sm:text-[10px] font-bold tracking-wider text-cyan-400">
-                      {telemetry.gameMode === 'trick' ? 'TRICK RUN' : 'STUNT RUN'}
+                <div className="flex items-stretch gap-1.5 sm:gap-2">
+                  <div className="bg-slate-950/72 border border-white/12 border-l-2 border-l-cyan-400 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg flex flex-col justify-center shrink-0">
+                    <span className="text-[9px] font-bold tracking-widest text-cyan-300/90 uppercase">
+                      {telemetry.gameMode === 'trick' ? 'Trick' : 'Stunt'}
                     </span>
-                    <span className="font-display text-lg sm:text-3xl font-bold text-white leading-none font-mono-hud">
+                    <span className="font-display text-lg sm:text-2xl font-bold italic text-white leading-none font-mono-hud">
                       {formatClock(telemetry.arenaTimeRemainingMs)}
                     </span>
                   </div>
-                  <div className="bg-slate-950/85 border border-white/15 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center min-w-0">
-                    <span className="text-[9px] sm:text-[11px] font-medium text-slate-400 truncate max-w-[116px] sm:max-w-none">
+                  <div className="bg-slate-950/72 border border-white/12 border-l-2 border-l-amber-400 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg flex flex-col justify-center min-w-0">
+                    <span className="text-[9px] font-semibold tracking-wider text-slate-400 uppercase truncate max-w-[104px] sm:max-w-none">
                       {telemetry.gameMode === 'trick'
-                        ? `Target ${telemetry.trickTargetScore.toLocaleString()}`
-                        : 'Air + Drift'}
+                        ? `Goal ${telemetry.trickTargetScore.toLocaleString()}`
+                        : 'Score'}
                     </span>
-                    <span className="font-display text-base sm:text-2xl font-bold text-amber-300 leading-none font-mono-hud">
+                    <span className="font-display text-base sm:text-2xl font-bold italic text-amber-300 leading-none font-mono-hud">
                       {(telemetry.airScore + telemetry.driftScore + telemetry.nearMissScore).toLocaleString()}
                     </span>
                   </div>
@@ -540,15 +561,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 )}
               </div>
 
-              {/* Unified x1→x10 Combo Decay Bar */}
+              {/* Sleek cornered x1→x10 Combo Badge with hairline gradient decay bar */}
               {telemetry.currentCombo > 1 && telemetry.comboTimerRatio > 0 && (
-                <div className="self-start bg-slate-950/85 border border-amber-400/50 rounded-lg px-2.5 py-1 flex items-center gap-2 shadow-md">
-                  <span className="font-display text-xs sm:text-sm font-bold text-amber-300 font-mono-hud">
-                    x{telemetry.currentCombo}
-                  </span>
-                  <div className="w-16 sm:w-24 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div className="self-start bg-slate-950/76 border border-white/12 border-l-2 border-l-amber-400 rounded-md px-2.5 py-1 shadow-md min-w-[92px] sm:min-w-[118px]">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300/80">
+                      Combo
+                    </span>
+                    <span className="font-display text-sm sm:text-base font-bold italic text-amber-300 font-mono-hud leading-none">
+                      x{telemetry.currentCombo}
+                    </span>
+                  </div>
+                  <div className="mt-1 w-full h-1 rounded-full bg-white/10 overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-amber-400 to-rose-400 origin-left"
+                      className="h-full bg-gradient-to-r from-amber-400 via-orange-400 to-rose-500 origin-left"
                       style={{ transform: `scaleX(${telemetry.comboTimerRatio})` }}
                     />
                   </div>
@@ -577,6 +603,42 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   {t.bankAndExit}
                 </button>
               )}
+
+              {telemetry.isArena && telemetry.phase === 'racing' && (
+                <div className="pointer-events-auto self-start flex flex-col gap-1">
+                  <div className="stunt-arena-sectors" role="group" aria-label="Sector Select">
+                    {FOUNDRY_SECTOR_META.map((sec) => {
+                      const active = (telemetry.foundrySector ?? 'yard') === sec.id;
+                      return (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          onClick={() => onSelectFoundrySector?.(sec.id)}
+                          className={`stunt-arena-sector-btn ${active ? 'is-active' : ''}`}
+                          title={sec.tip}
+                        >
+                          <span className="stunt-arena-sector-idx">{sec.index}</span>
+                          <span>{sec.id.toUpperCase()}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2 px-1.5 text-[10px] font-mono-hud">
+                    <span className="stunt-arena-contact">
+                      {[0, 1, 2, 3].map((idx) => (
+                        <span
+                          key={idx}
+                          className={`stunt-arena-wheel-pip ${idx < (telemetry.foundryGrounded ?? 4) ? 'is-on' : ''}`}
+                        />
+                      ))}
+                      <span>{telemetry.foundryAltitudeM ?? 0}m</span>
+                    </span>
+                    {telemetry.foundryEvent && (
+                      <span className="stunt-arena-event">{telemetry.foundryEvent}</span>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
           {/* Top-Right: Live Circuit Minimap + Camera [C], (Browser Audio), & Pause stacked neatly below */}
@@ -594,6 +656,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
         {/* Center Dynamic Alerts — strictly separated below top cards & Chase [C] button on every viewport */}
         <div className="pointer-events-none flex w-full flex-col items-center gap-1.5 px-2 mt-1 sm:mt-2 pt-0.5">
+          {/* Subtle translucent Arena Ring Direction Pointer */}
+          {telemetry.phase === 'racing' &&
+            telemetry.isArena &&
+            !telemetry.isRespawning &&
+            telemetry.nextRingAngle != null &&
+            telemetry.nextRingDist != null && (
+              <div className="flex items-center gap-1.5 rounded-full bg-slate-950/68 border border-white/12 px-2.5 py-0.5 shadow-md text-[10px] sm:text-[11px] font-mono-hud">
+                <Navigation
+                  className="w-3 h-3 text-cyan-300 transition-transform duration-75"
+                  style={{ transform: `rotate(${(-telemetry.nextRingAngle * 180) / Math.PI}deg)` }}
+                />
+                <span className="text-cyan-200/90 font-semibold tracking-wider uppercase">Ring</span>
+                <span className="text-white font-bold">{telemetry.nextRingDist}m</span>
+              </div>
+            )}
+
           {telemetry.phase === 'countdown' && (
             <div className="mt-4 sm:mt-8 bg-slate-950/90 border border-sky-400/50 rounded-2xl px-8 sm:px-10 py-4 sm:py-5 shadow-2xl text-center">
               <div className="text-xs font-medium tracking-widest text-sky-300 mb-1">
@@ -690,7 +768,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {telemetry.phase === 'menu' && menuTab === 'garage' && (
         <div className="pointer-events-none fixed inset-0 z-0 flex flex-col justify-end lg:flex-row lg:items-stretch lg:justify-end">
           {/* Unobstructed Left/Top Showroom Area: Header, Orbit Hint & Live Stat Bars */}
-          <div className="pointer-events-none fixed left-0 top-0 right-0 lg:right-[364px] bottom-[42dvh] lg:bottom-0 flex flex-col justify-between p-3 sm:p-4 lg:p-5">
+          <div className="garage-showroom pointer-events-none fixed left-0 top-0 right-0 lg:right-[364px] bottom-[42dvh] lg:bottom-0 flex flex-col justify-between p-3 sm:p-4 lg:p-5">
             {/* Top-left floating compact showroom header */}
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 shadow-xl">
@@ -747,12 +825,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
             {/* Bottom-left (desktop vertical card) / compact horizontal 3-col strip (portrait) */}
             <div className="pointer-events-none flex items-end justify-between gap-2">
-              <div className="w-full max-w-full sm:max-w-[340px] lg:max-w-[235px] rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 lg:py-2.5 shadow-xl">
-                <div className="hidden lg:flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  <span>Showroom Specs</span>
-                  {previewedItem && (previewedItem.kind === 'spoiler' || previewedItem.kind === 'rim') && (
-                    <span className="text-cyan-300">Preview</span>
-                  )}
+              <div className="garage-specs w-full max-w-full sm:max-w-[340px] lg:max-w-[235px] rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 lg:py-2.5 shadow-xl">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                  <span className="text-white truncate">{activeCarSpec.name}</span>
+                  <span className="text-cyan-300 shrink-0">
+                    {previewedItem ? 'Preview' : activeCarSpec.carClass}
+                  </span>
                 </div>
                 <div className="grid grid-cols-3 gap-2.5 lg:grid-cols-1 lg:gap-2">
                   {(
@@ -787,7 +865,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           {/* Right-Docked Desktop Customization Panel / Compact Portrait Bottom Drawer */}
-          <aside className="pointer-events-auto flex w-full max-h-[42dvh] flex-col rounded-t-2xl border border-b-0 border-white/15 bg-slate-950/92 shadow-2xl lg:h-full lg:max-h-full lg:w-[364px] lg:rounded-none lg:rounded-l-2xl lg:border-y-0 lg:border-r-0">
+          <aside className="garage-aside pointer-events-auto flex w-full max-h-[42dvh] flex-col rounded-t-2xl border border-b-0 border-white/15 bg-slate-950/92 shadow-2xl lg:h-full lg:max-h-full lg:w-[364px] lg:rounded-none lg:rounded-l-2xl lg:border-y-0 lg:border-r-0">
             {/* Compact drawer header & camera focus tabs */}
             <div className="shrink-0 border-b border-white/10 px-3.5 pt-2.5 pb-2.5 lg:px-4 lg:pt-4">
               <div className="flex items-center justify-between gap-2 mb-2">
@@ -822,10 +900,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </button>
               </div>
 
-              {/* Clean Build-A-Car Style Part-Tab Bar (PAINT, WING, RIMS, GLOW) */}
-              <div className="grid grid-cols-4 gap-1.5" role="tablist" aria-label="Garage part categories">
+              {/* Clean Build-A-Car Style Part-Tab Bar (CARS, PAINT, WING, RIMS, GLOW) */}
+              <div className="grid grid-cols-5 gap-1" role="tablist" aria-label="Garage part categories">
                 {(
                   [
+                    { id: 'car', label: 'CARS' },
                     { id: 'paint', label: 'PAINT' },
                     { id: 'spoiler', label: 'WING' },
                     { id: 'rim', label: 'RIMS' },
@@ -840,7 +919,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       role="tab"
                       aria-selected={active}
                       onClick={() => switchGaragePartTab(tab.id)}
-                      className={`rounded-xl py-2 text-[11px] font-black tracking-wider border transition-all cursor-pointer whitespace-nowrap ${
+                      className={`rounded-xl py-2 text-[10px] font-black tracking-wider border transition-all cursor-pointer whitespace-nowrap ${
                         active
                           ? 'bg-amber-400 border-amber-300 text-slate-950 shadow-md'
                           : 'bg-slate-900/85 border-white/12 text-slate-300 hover:text-white hover:border-white/30'
@@ -883,7 +962,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       type="button"
                       disabled={saveData.coins < previewedItem.cost}
                       onClick={() => {
-                        if (previewedItem.kind === 'spoiler') onSelectOrBuySpoiler(previewedItem.id as SpoilerStyleId);
+                        if (previewedItem.kind === 'car') onSelectOrBuyCar(previewedItem.id as CarId);
+                        else if (previewedItem.kind === 'spoiler') onSelectOrBuySpoiler(previewedItem.id as SpoilerStyleId);
                         else if (previewedItem.kind === 'rim') onSelectOrBuyRim(previewedItem.id as RimFinishId);
                         else onSelectOrBuyUnderglow(previewedItem.id as UnderglowId);
                         setPreviewedItem(null);
@@ -908,6 +988,81 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                         <span>Watch Ad — Free 1-Race Trial</span>
                       </button>
                     )}
+                  </div>
+                </div>
+              )}
+
+              {/* CARS Tab — Selectable 8-Car Roster with live 3D showroom swap */}
+              {garagePartTab === 'car' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
+                      8-Car Roster
+                    </span>
+                    <span className="text-[10px] text-slate-400">Tap to inspect</span>
+                  </div>
+                  <div className="space-y-2">
+                    {CAR_ROSTER.map((car) => {
+                      const unlocked = unlockedCars.includes(car.id);
+                      const equipped = equippedCar === car.id;
+                      const isPreview = previewedItem?.kind === 'car' && previewedItem.id === car.id;
+                      const canBuy = !unlocked && saveData.coins >= car.cost;
+                      return (
+                        <button
+                          key={car.id}
+                          type="button"
+                          onClick={() => {
+                            focusPart('hero');
+                            if (unlocked) {
+                              setPreviewedItem(null);
+                              onSelectOrBuyCar(car.id);
+                            } else {
+                              onPreviewCar(car.id);
+                              setPreviewedItem({ kind: 'car', id: car.id, name: car.name, cost: car.cost });
+                            }
+                          }}
+                          className={`w-full rounded-xl px-3 py-2.5 border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                            isPreview
+                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
+                              : equipped && !previewedItem
+                              ? 'bg-sky-950/90 border-sky-400 text-white'
+                              : unlocked
+                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
+                              : canBuy
+                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
+                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-extrabold truncate">{car.name}</span>
+                                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                                  {car.carClass}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">{car.subtitle}</div>
+                            </div>
+                            <span className="text-[10px] font-mono-hud font-bold shrink-0">
+                              {isPreview ? (
+                                <span className="text-cyan-300">Preview</span>
+                              ) : equipped ? (
+                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                              ) : unlocked ? (
+                                <span className="text-slate-400">{t.owned}</span>
+                              ) : (
+                                <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{car.cost.toLocaleString()} CR</span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[9px] font-mono-hud text-slate-400">
+                            <span>SPD <strong className="text-sky-300">{car.baseStats.topSpeed}</strong></span>
+                            <span>DRF <strong className="text-amber-300">{car.baseStats.driftGrip}</strong></span>
+                            <span>NTR <strong className="text-cyan-300">{car.baseStats.nitroBoost}</strong></span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1725,31 +1880,40 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
           )}
 
-          {/* Bottom-Right: Speedometer + Nitro Bar + Accelerate [W] & Nitro [SPACE] */}
+          {/* Bottom-Right: Translucent Racing Telemetry (Speed / Gear / RPM / Nitro) */}
           <div className={`race-speed pointer-events-auto flex min-w-0 flex-col items-end gap-2 ${touchControlsEnabled && !oneHanded ? 'mb-6 sm:mb-7' : ''}`}>
-            <div className="bg-slate-950/85 border border-white/15 rounded-xl px-4 py-2.5 shadow-lg w-full min-w-0 sm:w-[230px]">
-              <div className="flex items-baseline justify-between gap-4">
+            <div
+              className={`rounded-xl border px-3.5 py-2 shadow-xl w-full min-w-0 sm:w-[218px] transition-colors ${
+                telemetry.isBoosting
+                  ? 'bg-slate-950/78 border-cyan-400/50'
+                  : 'bg-slate-950/72 border-white/12'
+              }`}
+            >
+              <div className="flex items-end justify-between gap-3">
                 <div className="flex items-baseline gap-1.5">
-                  <span className="font-display text-4xl font-bold italic text-white leading-none font-mono-hud">
+                  <span className="font-display text-4xl sm:text-[42px] font-bold italic tracking-tight text-white leading-none font-mono-hud">
                     {String(telemetry.speedKmh).padStart(3, '0')}
                   </span>
-                  <span className="text-[11px] font-semibold text-slate-400">KM/H</span>
+                  <span className="text-[10px] font-semibold tracking-wider text-slate-400">KM/H</span>
                 </div>
-                <div className="font-display text-lg font-bold text-amber-400 font-mono-hud">
-                  G{telemetry.gear}
+                <div className="flex flex-col items-end leading-none pb-0.5">
+                  <span className="text-[8px] font-bold tracking-widest text-slate-400 uppercase">Gear</span>
+                  <span className="font-display text-xl font-bold italic text-amber-400 font-mono-hud">
+                    {telemetry.gear}
+                  </span>
                 </div>
               </div>
 
-              <div className="mt-2 h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+              <div className="mt-1.5 h-1 w-full rounded-full bg-white/10 overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-transform duration-75 origin-left"
                   style={{ transform: `scaleX(${Math.max(0.05, telemetry.rpmRatio)})` }}
                 />
               </div>
 
-              <div className="mt-2 flex items-center gap-2">
-                <span className="text-[10px] font-bold tracking-wide text-sky-400">Nitro</span>
-                <div className="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden">
+              <div className="mt-1.5 flex items-center gap-2">
+                <span className="text-[9px] font-bold tracking-widest uppercase text-sky-400">N2O</span>
+                <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
                     className={`h-full transition-transform duration-75 origin-left ${
                       telemetry.isBoosting ? 'bg-cyan-300' : 'bg-sky-500'
@@ -1757,7 +1921,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     style={{ transform: `scaleX(${Math.max(0, telemetry.nitro / 100)})` }}
                   />
                 </div>
-                <span className="text-[10px] font-mono-hud text-slate-300 w-8 text-right">
+                <span className="text-[10px] font-mono-hud font-semibold text-slate-300 w-7 text-right">
                   {Math.round(telemetry.nitro)}%
                 </span>
               </div>

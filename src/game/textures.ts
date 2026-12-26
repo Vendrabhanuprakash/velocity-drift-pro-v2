@@ -18,6 +18,10 @@ export interface ProceduralTextures {
   smokeParticleMap: THREE.CanvasTexture;
   exhaustFlameMap: THREE.CanvasTexture;
   sparkParticleMap: THREE.CanvasTexture;
+  concreteMap: THREE.CanvasTexture;
+  steelGrateMap: THREE.CanvasTexture;
+  launchChevronMap: THREE.CanvasTexture;
+  foundryAsphaltRoughnessMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -536,6 +540,152 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   sparkParticleMap.wrapS = THREE.ClampToEdgeWrapping;
   sparkParticleMap.wrapT = THREE.ClampToEdgeWrapping;
 
+  // 11. Weathered Cast Concrete Slab Texture (panel seams, tie-rod holes, subtle grit)
+  const C = 512;
+  const concCanvas = document.createElement('canvas');
+  concCanvas.width = C;
+  concCanvas.height = C;
+  const cnCtx = concCanvas.getContext('2d')!;
+  const cnImg = cnCtx.createImageData(C, C);
+  for (let y = 0; y < C; y++) {
+    const v = y / C;
+    for (let x = 0; x < C; x++) {
+      const u = x / C;
+      const macro = periodicFbm(u, v, 4, 3, 607);
+      const grit = hash2(x >> 1, y >> 1, 821);
+      const fine = hash2(x, y, 977);
+      const streak = periodicNoise(u, v * 0.25, 8, 1213) * 0.14;
+      const base = 92 + (macro - 0.5) * 28 + (grit - 0.5) * 14 + (fine - 0.5) * 10 - streak * 26;
+      const idx = (y * C + x) * 4;
+      cnImg.data[idx] = Math.max(42, Math.min(158, Math.round(base + 2)));
+      cnImg.data[idx + 1] = Math.max(44, Math.min(160, Math.round(base + 1)));
+      cnImg.data[idx + 2] = Math.max(48, Math.min(166, Math.round(base - 2)));
+      cnImg.data[idx + 3] = 255;
+    }
+  }
+  cnCtx.putImageData(cnImg, 0, 0);
+  // Subtle cast panel seams & tie-rod pinholes
+  cnCtx.strokeStyle = 'rgba(22, 26, 32, 0.42)';
+  cnCtx.lineWidth = 3;
+  for (const s of [0, 256]) {
+    cnCtx.beginPath();
+    cnCtx.moveTo(s, 0);
+    cnCtx.lineTo(s, C);
+    cnCtx.stroke();
+    cnCtx.beginPath();
+    cnCtx.moveTo(0, s);
+    cnCtx.lineTo(C, s);
+    cnCtx.stroke();
+  }
+  cnCtx.fillStyle = 'rgba(24, 28, 34, 0.48)';
+  for (const px of [36, 220, 292, 476]) {
+    for (const py of [36, 220, 292, 476]) {
+      cnCtx.beginPath();
+      cnCtx.arc(px, py, 3.2, 0, Math.PI * 2);
+      cnCtx.fill();
+    }
+  }
+  const concreteMap = configureTexture(new THREE.CanvasTexture(concCanvas), anisotropy, true, 1, 1);
+
+  // 12. Bolted Industrial Steel Deck / Diamond-Plate Texture
+  const G = 256;
+  const grtCanvas = document.createElement('canvas');
+  grtCanvas.width = G;
+  grtCanvas.height = G;
+  const gtCtx = grtCanvas.getContext('2d')!;
+  gtCtx.fillStyle = '#2d3540';
+  gtCtx.fillRect(0, 0, G, G);
+  // Brushed metallic steel bands
+  for (let y = 0; y < G; y += 2) {
+    const tone = 38 + Math.round((hash2(y, 13, 307) - 0.5) * 14);
+    gtCtx.fillStyle = `rgb(${tone}, ${tone + 7}, ${tone + 14})`;
+    gtCtx.fillRect(0, y, G, 2);
+  }
+  // Subtle deck panel joints
+  gtCtx.strokeStyle = 'rgba(12, 16, 22, 0.62)';
+  gtCtx.lineWidth = 3;
+  gtCtx.strokeRect(2, 2, G - 4, G - 4);
+  gtCtx.beginPath();
+  gtCtx.moveTo(G / 2, 0);
+  gtCtx.lineTo(G / 2, G);
+  gtCtx.stroke();
+  // Diagonal diamond treads
+  gtCtx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+  for (let y = 16; y < G; y += 24) {
+    for (let x = 16; x < G; x += 24) {
+      gtCtx.save();
+      gtCtx.translate(x, y);
+      gtCtx.rotate(((x + y) / 24) % 2 === 0 ? Math.PI / 4 : -Math.PI / 4);
+      gtCtx.fillRect(-5, -1.6, 10, 3.2);
+      gtCtx.restore();
+    }
+  }
+  // Corner hex bolts
+  gtCtx.fillStyle = '#64748b';
+  for (const bx of [14, 114, 142, 242]) {
+    for (const by of [14, 242]) {
+      gtCtx.beginPath();
+      gtCtx.arc(bx, by, 3.5, 0, Math.PI * 2);
+      gtCtx.fill();
+    }
+  }
+  const steelGrateMap = configureTexture(new THREE.CanvasTexture(grtCanvas), anisotropy, true, 1, 1);
+
+  // 13. Painted Industrial Chevron Launch-Lip Safety Texture
+  const L = 512;
+  const chvCanvas = document.createElement('canvas');
+  chvCanvas.width = L;
+  chvCanvas.height = 128;
+  const chvCtx = chvCanvas.getContext('2d')!;
+  chvCtx.fillStyle = '#181c24';
+  chvCtx.fillRect(0, 0, L, 128);
+  chvCtx.fillStyle = '#f59e0b';
+  const stripeW = 48;
+  for (let x = -128; x < L + 128; x += stripeW * 2) {
+    chvCtx.beginPath();
+    chvCtx.moveTo(x, 0);
+    chvCtx.lineTo(x + stripeW, 0);
+    chvCtx.lineTo(x + stripeW + 64, 128);
+    chvCtx.lineTo(x + 64, 128);
+    chvCtx.closePath();
+    chvCtx.fill();
+  }
+  // Scuffed tire grime & subtle wear across hazard paint
+  for (let i = 0; i < 1400; i++) {
+    const px = hash2(i, 7, 443) * L;
+    const py = hash2(i, 19, 613) * 128;
+    chvCtx.fillStyle = i % 3 === 0 ? 'rgba(18, 22, 28, 0.24)' : 'rgba(255, 255, 255, 0.08)';
+    chvCtx.fillRect(px, py, 3, 2);
+  }
+  const launchChevronMap = configureTexture(new THREE.CanvasTexture(chvCanvas), anisotropy, true, 2, 1);
+
+  // 14. Wet/Scuffed Foundry Asphalt Roughness Map (linear data map: dark = glossy wet patch, bright = dry grit)
+  const W = 512;
+  const wrCanvas = document.createElement('canvas');
+  wrCanvas.width = W;
+  wrCanvas.height = W;
+  const wrCtx = wrCanvas.getContext('2d')!;
+  const wrImg = wrCtx.createImageData(W, W);
+  for (let y = 0; y < W; y++) {
+    const v = y / W;
+    for (let x = 0; x < W; x++) {
+      const u = x / W;
+      const puddle = periodicFbm(u, v, 3, 4, 1019);
+      const scuff = periodicFbm(u * 2, v * 0.5, 4, 3, 1301);
+      const grit = hash2(x, y, 1511);
+      // Dry base ~0.82 (210), wet mirror-like patches drop smoothly to ~0.22 (56)
+      const wetFactor = Math.max(0, Math.min(1, (puddle - 0.54) * 4.2));
+      const rVal = Math.max(46, Math.min(242, Math.round(212 - wetFactor * 154 - (scuff - 0.5) * 32 + (grit - 0.5) * 18)));
+      const idx = (y * W + x) * 4;
+      wrImg.data[idx] = rVal;
+      wrImg.data[idx + 1] = rVal;
+      wrImg.data[idx + 2] = rVal;
+      wrImg.data[idx + 3] = 255;
+    }
+  }
+  wrCtx.putImageData(wrImg, 0, 0);
+  const foundryAsphaltRoughnessMap = configureTexture(new THREE.CanvasTexture(wrCanvas), anisotropy, false, 6, 6);
+
   return {
     asphaltMap,
     asphaltNormalMap,
@@ -554,6 +704,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     smokeParticleMap,
     exhaustFlameMap,
     sparkParticleMap,
+    concreteMap,
+    steelGrateMap,
+    launchChevronMap,
+    foundryAsphaltRoughnessMap,
     dispose: () => {
       asphaltMap.dispose();
       asphaltNormalMap.dispose();
@@ -572,6 +726,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       smokeParticleMap.dispose();
       exhaustFlameMap.dispose();
       sparkParticleMap.dispose();
+      concreteMap.dispose();
+      steelGrateMap.dispose();
+      launchChevronMap.dispose();
+      foundryAsphaltRoughnessMap.dispose();
     },
   };
 }

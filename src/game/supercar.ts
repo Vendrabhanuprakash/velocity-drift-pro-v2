@@ -921,9 +921,9 @@ export function createSupercar(
 
   // Crisp white/cyan LED headlights & glowing crimson rear LED taillight blades (#ff1e1e)
   const headlightMat = new THREE.MeshStandardMaterial({
-    color: 0xecf7ff,
-    emissive: 0xcbeeff,
-    emissiveIntensity: 1.8,
+    color: 0xf4f8ff,
+    emissive: 0xdcecff,
+    emissiveIntensity: 1.45,
     roughness: 0.1,
   });
 
@@ -2171,23 +2171,25 @@ export function createSupercar(
     };
   }
 
-  // Subtle ground headlight beam cones (visible in Night Mode)
+  // Tight low-beam asphalt projection strips (subtle grazing hotspot — no milky volume wash)
   const beamCanvas = document.createElement('canvas');
   beamCanvas.width = 128;
   beamCanvas.height = 256;
   const bCtx = beamCanvas.getContext('2d');
   if (bCtx) {
-    const grad = bCtx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0.0, 'rgba(215, 236, 255, 0.72)');
-    grad.addColorStop(0.35, 'rgba(185, 220, 255, 0.34)');
-    grad.addColorStop(0.8, 'rgba(155, 200, 255, 0.08)');
-    grad.addColorStop(1.0, 'rgba(155, 200, 255, 0.0)');
-    bCtx.fillStyle = grad;
+    bCtx.clearRect(0, 0, 128, 256);
+    const lenGrad = bCtx.createLinearGradient(0, 0, 0, 256);
+    lenGrad.addColorStop(0.0, 'rgba(232, 242, 255, 0.42)');
+    lenGrad.addColorStop(0.28, 'rgba(220, 235, 255, 0.22)');
+    lenGrad.addColorStop(0.68, 'rgba(205, 226, 255, 0.06)');
+    lenGrad.addColorStop(0.92, 'rgba(200, 222, 255, 0.0)');
+    bCtx.fillStyle = lenGrad;
     bCtx.beginPath();
-    bCtx.moveTo(52, 0);
-    bCtx.lineTo(76, 0);
-    bCtx.lineTo(126, 256);
-    bCtx.lineTo(2, 256);
+    bCtx.moveTo(56, 0);
+    bCtx.lineTo(72, 0);
+    bCtx.quadraticCurveTo(106, 170, 96, 240);
+    bCtx.quadraticCurveTo(64, 256, 32, 240);
+    bCtx.quadraticCurveTo(22, 170, 56, 0);
     bCtx.closePath();
     bCtx.fill();
   }
@@ -2198,12 +2200,14 @@ export function createSupercar(
     opacity: 0.0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
-  const beamGeo = new THREE.PlaneGeometry(3.4, 15.5);
+  const beamGeo = new THREE.PlaneGeometry(1.7, 11.8);
   beamGeo.rotateX(-Math.PI / 2);
-  beamGeo.translate(0, 0, 7.75);
-  // Flip V so gradient starts bright at car nose (z=0) and fades forward (+Z)
+  beamGeo.translate(0, 0, 5.9);
+  // Flip V so gradient starts near car bumper (z=0) and cuts off cleanly ahead (+Z)
   const beamUv = beamGeo.attributes.uv;
   for (let i = 0; i < beamUv.count; i++) {
     beamUv.setY(i, 1 - beamUv.getY(i));
@@ -2211,25 +2215,43 @@ export function createSupercar(
   const headlightBeams: THREE.Mesh[] = [];
   for (const side of [-1, 1]) {
     const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(side * 0.68, 0.08, 2.05);
+    beam.position.set(side * 0.64, 0.045, 2.02);
     beam.visible = false;
-    beam.renderOrder = 3;
+    beam.renderOrder = 2;
     bodyGroup.add(beam);
     headlightBeams.push(beam);
   }
   disposables.push(beamTex, beamMat, beamGeo);
 
+  // Real automotive low-beam SpotLights (player car only, no shadow maps, sharp low cutoff)
+  const headlightSpots: THREE.SpotLight[] = [];
+  if (config.isPlayer) {
+    for (const side of [-1, 1]) {
+      const spot = new THREE.SpotLight(0xf2f6ff, 0, 38, Math.PI * 0.125, 0.38, 1.4);
+      spot.castShadow = false;
+      spot.position.set(side * 0.66, 0.56, 2.08);
+      spot.target.position.set(side * 0.42, 0.0, 14.5);
+      bodyGroup.add(spot);
+      bodyGroup.add(spot.target);
+      headlightSpots.push(spot);
+    }
+  }
+
   const setNightMode = (isNight: boolean) => {
     nightFlag = isNight;
-    headlightMat.emissiveIntensity = isNight ? 3.2 : 1.75;
-    drlMat.emissiveIntensity = isNight ? 2.6 : 1.9;
-    taillightMat.emissiveIntensity = isNight ? 3.5 : 2.2;
-    beamMat.opacity = isNight ? 0.34 : 0.0;
+    // Keep cool-white 5500K headlights below harsh bloom blowout threshold
+    headlightMat.emissiveIntensity = isNight ? 1.55 : 1.35;
+    drlMat.emissiveIntensity = isNight ? 1.4 : 1.25;
+    taillightMat.emissiveIntensity = isNight ? 2.8 : 2.0;
+    beamMat.opacity = isNight ? 0.14 : 0.0;
     for (let i = 0; i < headlightBeams.length; i++) {
       headlightBeams[i].visible = isNight;
     }
+    for (let i = 0; i < headlightSpots.length; i++) {
+      headlightSpots[i].intensity = isNight ? 14 : 0;
+    }
     if (underglowActive) {
-      underglowMat.opacity = isNight ? 0.85 : 0.62;
+      underglowMat.opacity = isNight ? 0.8 : 0.58;
     }
   };
 

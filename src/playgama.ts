@@ -1,5 +1,6 @@
 import { version } from '../package.json';
 import {
+  CarId,
   LanguageCode,
   LevelId,
   PaintFinishId,
@@ -8,7 +9,7 @@ import {
   TimeOfDay,
   UnderglowId,
 } from './types/racing';
-import { PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES, UNDERGLOW_COLORS } from './game/garage';
+import { CAR_ROSTER, PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES, UNDERGLOW_COLORS } from './game/garage';
 
 export interface GameSaveData {
   unlockedLevels: LevelId[];
@@ -16,6 +17,8 @@ export interface GameSaveData {
   bestScore: number;
   muted: boolean;
   oneHanded: boolean;
+  unlockedCars: CarId[];
+  equippedCar: CarId;
   unlockedPaints: PaintFinishId[];
   equippedPaint: PaintFinishId;
   unlockedSpoilers: SpoilerStyleId[];
@@ -44,6 +47,8 @@ export const DEFAULT_SAVE_DATA: GameSaveData = {
   bestScore: 0,
   muted: false,
   oneHanded: false,
+  unlockedCars: ['veloce_s7'],
+  equippedCar: 'veloce_s7',
   unlockedPaints: ['liquid_silver', 'midnight_blue'],
   equippedPaint: 'liquid_silver',
   unlockedSpoilers: ['gt_wing'],
@@ -67,6 +72,7 @@ export const DEFAULT_SAVE_DATA: GameSaveData = {
 };
 
 const SAVE_KEY = 'velocity_drift_pro_save_v1';
+const VALID_CARS = new Set<CarId>(CAR_ROSTER.map((c) => c.id));
 const VALID_PAINTS = new Set<PaintFinishId>(PAINT_FINISHES.map((p) => p.id));
 const VALID_SPOILERS = new Set<SpoilerStyleId>(SPOILER_STYLES.map((s) => s.id));
 const VALID_RIMS = new Set<RimFinishId>(RIM_FINISHES.map((r) => r.id));
@@ -173,6 +179,24 @@ function sanitizeSaveData(value: unknown): GameSaveData {
       ? (value.equippedUnderglow as UnderglowId)
       : 'none';
 
+  const unlockedCars: CarId[] = Array.isArray(value.unlockedCars)
+    ? Array.from(
+        new Set(
+          value.unlockedCars.filter((id): id is CarId =>
+            typeof id === 'string' && VALID_CARS.has(id as CarId)
+          )
+        )
+      )
+    : ['veloce_s7'];
+  if (!unlockedCars.includes('veloce_s7')) unlockedCars.unshift('veloce_s7');
+
+  const equippedCar: CarId =
+    typeof value.equippedCar === 'string' &&
+    VALID_CARS.has(value.equippedCar as CarId) &&
+    unlockedCars.includes(value.equippedCar as CarId)
+      ? (value.equippedCar as CarId)
+      : 'veloce_s7';
+
   return {
     unlockedLevels,
     muted: value.muted === true,
@@ -185,6 +209,8 @@ function sanitizeSaveData(value: unknown): GameSaveData {
       typeof value.bestScore === 'number' && Number.isFinite(value.bestScore)
         ? Math.max(0, Math.floor(value.bestScore))
         : 0,
+    unlockedCars,
+    equippedCar,
     unlockedPaints,
     equippedPaint,
     unlockedSpoilers,

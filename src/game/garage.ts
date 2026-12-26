@@ -1,4 +1,125 @@
-import { CarCustomization, PaintFinishId, RimFinishId, SpoilerStyleId, UnderglowId } from '../types/racing';
+import { CarCustomization, CarId, PaintFinishId, RimFinishId, SpoilerStyleId, UnderglowId } from '../types/racing';
+
+export interface CarModelSpec {
+  id: CarId;
+  name: string;
+  carClass: string;
+  subtitle: string;
+  cost: number;
+  baseStats: {
+    topSpeed: number;
+    driftGrip: number;
+    nitroBoost: number;
+  };
+  topSpeedKmh: number;
+  accelMultiplier: number;
+  driftGripMultiplier: number;
+  nitroDrainMultiplier: number;
+}
+
+export const CAR_ROSTER: CarModelSpec[] = [
+  {
+    id: 'veloce_s7',
+    name: 'Veloce S7',
+    carClass: 'Hypercar',
+    subtitle: 'Mid-engine teardrop aero icon',
+    cost: 0,
+    baseStats: { topSpeed: 80, driftGrip: 72, nitroBoost: 74 },
+    topSpeedKmh: 298,
+    accelMultiplier: 1.0,
+    driftGripMultiplier: 1.0,
+    nitroDrainMultiplier: 1.0,
+  },
+  {
+    id: 'vortex_r35',
+    name: 'Vortex R35',
+    carClass: 'JDM Street',
+    subtitle: 'Widebody quad-tail drift legend',
+    cost: 800,
+    baseStats: { topSpeed: 76, driftGrip: 84, nitroBoost: 78 },
+    topSpeedKmh: 290,
+    accelMultiplier: 1.03,
+    driftGripMultiplier: 1.12,
+    nitroDrainMultiplier: 0.94,
+  },
+  {
+    id: 'apex_gt9',
+    name: 'Apex GT-9',
+    carClass: 'Track Coupe',
+    subtitle: 'Rear-engine fastback precision',
+    cost: 1600,
+    baseStats: { topSpeed: 83, driftGrip: 80, nitroBoost: 80 },
+    topSpeedKmh: 304,
+    accelMultiplier: 1.06,
+    driftGripMultiplier: 1.08,
+    nitroDrainMultiplier: 0.92,
+  },
+  {
+    id: 'titan_v8',
+    name: 'Titan V8',
+    carClass: 'Muscle Coupe',
+    subtitle: 'Long-hood V8 straight-line beast',
+    cost: 2400,
+    baseStats: { topSpeed: 88, driftGrip: 70, nitroBoost: 86 },
+    topSpeedKmh: 316,
+    accelMultiplier: 1.09,
+    driftGripMultiplier: 0.95,
+    nitroDrainMultiplier: 0.85,
+  },
+  {
+    id: 'sakura_rz',
+    name: 'Sakura RZ',
+    carClass: 'JDM GT Coupe',
+    subtitle: 'Rounded 90s twin-turbo arch-wing icon',
+    cost: 3200,
+    baseStats: { topSpeed: 86, driftGrip: 86, nitroBoost: 88 },
+    topSpeedKmh: 312,
+    accelMultiplier: 1.10,
+    driftGripMultiplier: 1.15,
+    nitroDrainMultiplier: 0.84,
+  },
+  {
+    id: 'stallion_500',
+    name: 'Stallion 500',
+    carClass: 'Muscle GT',
+    subtitle: 'Twin-striped fastback V8 powerhouse',
+    cost: 4000,
+    baseStats: { topSpeed: 92, driftGrip: 78, nitroBoost: 92 },
+    topSpeedKmh: 324,
+    accelMultiplier: 1.13,
+    driftGripMultiplier: 1.04,
+    nitroDrainMultiplier: 0.78,
+  },
+  {
+    id: 'vector_tr',
+    name: 'Vector TR',
+    carClass: 'Hot Hatch',
+    subtitle: 'Track-bred turbo hatch with red aero',
+    cost: 4800,
+    baseStats: { topSpeed: 84, driftGrip: 94, nitroBoost: 86 },
+    topSpeedKmh: 306,
+    accelMultiplier: 1.15,
+    driftGripMultiplier: 1.24,
+    nitroDrainMultiplier: 0.82,
+  },
+  {
+    id: 'solstice_rf',
+    name: 'Solstice RF',
+    carClass: 'Targa Roadster',
+    subtitle: 'Lightweight razor-sharp drift coupe',
+    cost: 5600,
+    baseStats: { topSpeed: 82, driftGrip: 98, nitroBoost: 90 },
+    topSpeedKmh: 302,
+    accelMultiplier: 1.16,
+    driftGripMultiplier: 1.30,
+    nitroDrainMultiplier: 0.76,
+  },
+];
+
+export function getCarSpec(id?: CarId): CarModelSpec {
+  if (!id) return CAR_ROSTER[0];
+  return CAR_ROSTER.find((c) => c.id === id) ?? CAR_ROSTER[0];
+}
 
 export interface PaintFinishSpec {
   id: PaintFinishId;
@@ -253,6 +374,7 @@ export const UNDERGLOW_COLORS: UnderglowSpec[] = [
 ];
 
 export const DEFAULT_CUSTOMIZATION: CarCustomization = {
+  carId: 'veloce_s7',
   paintId: 'liquid_silver',
   spoilerId: 'gt_wing',
   rimId: 'gunmetal',
@@ -276,16 +398,21 @@ export function getUnderglowSpec(id?: UnderglowId): UnderglowSpec {
   return UNDERGLOW_COLORS.find((u) => u.id === id) ?? UNDERGLOW_COLORS[0];
 }
 
-export function computeCarStats(spoilerId: SpoilerStyleId, rimId: RimFinishId): {
+export function computeCarStats(
+  spoilerId: SpoilerStyleId,
+  rimId: RimFinishId,
+  carId: CarId = 'veloce_s7'
+): {
   topSpeed: number;
   driftGrip: number;
   nitroBoost: number;
 } {
+  const c = getCarSpec(carId).baseStats;
   const s = getSpoilerStyle(spoilerId).stats;
   const r = getRimFinish(rimId).stats;
   return {
-    topSpeed: Math.min(100, 72 + s.topSpeed + r.topSpeed),
-    driftGrip: Math.min(100, 68 + s.driftGrip + r.driftGrip),
-    nitroBoost: Math.min(100, 70 + s.nitroBoost + r.nitroBoost),
+    topSpeed: Math.min(100, c.topSpeed + Math.round((s.topSpeed + r.topSpeed) * 0.55)),
+    driftGrip: Math.min(100, c.driftGrip + Math.round((s.driftGrip + r.driftGrip) * 0.55)),
+    nitroBoost: Math.min(100, c.nitroBoost + Math.round((s.nitroBoost + r.nitroBoost) * 0.55)),
   };
 }

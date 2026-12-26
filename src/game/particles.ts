@@ -300,6 +300,48 @@ export class EffectsSystem {
     }
   }
 
+  public spawnLandingBurst(x: number, y: number, z: number, intensity = 1): void {
+    const k = Math.min(2, Math.max(0.4, intensity));
+    const puffCount = Math.round(7 * k);
+    for (let i = 0; i < puffCount; i++) {
+      const a = (i / puffCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const spd = (2.6 + Math.random() * 3.8) * k;
+      this.allocPuff(
+        'dust',
+        x + Math.cos(a) * 1.1,
+        y + 0.2,
+        z + Math.sin(a) * 1.1,
+        Math.cos(a) * spd,
+        1.1 + Math.random() * 1.4,
+        Math.sin(a) * spd,
+        0.55 + Math.random() * 0.25,
+        0.7,
+        2.5 * Math.min(1.4, k),
+        0xd6d3cd,
+        0.44
+      );
+    }
+    const sparkCount = Math.round(10 * k);
+    for (let i = 0; i < sparkCount; i++) {
+      const slot = this.sparkSlots[this.sparkCursor];
+      this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
+      slot.active = true;
+      slot.kind = 'spark';
+      slot.x = x + (Math.random() - 0.5) * 1.6;
+      slot.y = y + 0.16;
+      slot.z = z + (Math.random() - 0.5) * 1.6;
+      const a = Math.random() * Math.PI * 2;
+      const spd = (5 + Math.random() * 10) * k;
+      slot.vx = Math.cos(a) * spd;
+      slot.vy = 2.4 + Math.random() * 4.5 * k;
+      slot.vz = Math.sin(a) * spd;
+      slot.age = 0;
+      slot.maxAge = 0.26 + Math.random() * 0.22;
+      slot.sizeStart = 0.72;
+      slot.sizeEnd = 0.08;
+    }
+  }
+
   public addSkidMark(x: number, y: number, z: number, yawAngle: number): void {
     const idx = this.skidCursor;
     this.skidCursor = (this.skidCursor + 1) % MAX_SKIDMARKS;

@@ -22,10 +22,11 @@ import {
   submitLeaderboardScore,
   trackAnalyticsEvent,
 } from './playgama';
-import { getPaintFinish, getRimFinish, getSpoilerStyle, getUnderglowSpec } from './game/garage';
+import { getCarSpec, getPaintFinish, getRimFinish, getSpoilerStyle, getUnderglowSpec } from './game/garage';
 import { detectInitialLanguage } from './game/i18n';
 import { getDailyCrateReward, getMissionByIndex, getTodayKey } from './game/missions';
 import {
+  CarId,
   GameMode,
   GarageFocusPart,
   HudTelemetry,
@@ -91,6 +92,8 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   showReviveCard: false,
   slowMoActive: false,
   trickTargetScore: 8500,
+  nextRingAngle: null,
+  nextRingDist: null,
 };
 
 const INITIAL_INPUT: InputState = {
@@ -133,7 +136,7 @@ export default function App() {
   const [rewardAdClaimed, setRewardAdClaimed] = useState(false);
   const [rewardAdLoading, setRewardAdLoading] = useState(false);
   const [startNitroReady, setStartNitroReady] = useState(false);
-  const [trialItem, setTrialItem] = useState<{ kind: 'paint' | 'spoiler' | 'rim' | 'underglow'; id: string; label: string } | null>(null);
+  const [trialItem, setTrialItem] = useState<{ kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow'; id: string; label: string } | null>(null);
   const [garageOpen, setGarageOpen] = useState(false);
   const raceFinishHandledRef = useRef(false);
   const previousPhaseRef = useRef(INITIAL_TELEMETRY.phase);
@@ -189,6 +192,55 @@ export default function App() {
     [updateSaveData]
   );
 
+  const buildCustomization = useCallback(
+    (
+      cur: GameSaveData,
+      overrides?: Partial<{
+        carId: CarId;
+        paintId: PaintFinishId;
+        spoilerId: SpoilerStyleId;
+        rimId: RimFinishId;
+        underglowId: UnderglowId;
+      }>
+    ) => ({
+      carId: overrides?.carId ?? (trialItem?.kind === 'car' ? (trialItem.id as CarId) : cur.equippedCar),
+      paintId: overrides?.paintId ?? (trialItem?.kind === 'paint' ? (trialItem.id as PaintFinishId) : cur.equippedPaint),
+      spoilerId: overrides?.spoilerId ?? (trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler),
+      rimId: overrides?.rimId ?? (trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim),
+      underglowId: overrides?.underglowId ?? (trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow),
+    }),
+    [trialItem]
+  );
+
+  const handleSelectOrBuyCar = useCallback(
+    (id: CarId) => {
+      const current = saveDataRef.current;
+      const unlockedCars = current.unlockedCars || ['veloce_s7'];
+      const unlocked = unlockedCars.includes(id);
+      if (!unlocked) {
+        const cost = getCarSpec(id).cost;
+        if (current.coins < cost) return;
+        const nextSave: GameSaveData = {
+          ...current,
+          coins: current.coins - cost,
+          unlockedCars: [...unlockedCars, id],
+          equippedCar: id,
+        };
+        if (trialItem?.kind === 'car') setTrialItem(null);
+        updateSaveData(nextSave, true);
+        engineRef.current?.applyCustomization(buildCustomization(nextSave, { carId: id }));
+        engineRef.current?.playBoltOnClick('car');
+        return;
+      }
+      if (trialItem?.kind === 'car') setTrialItem(null);
+      const nextSave: GameSaveData = { ...current, equippedCar: id };
+      updateSaveData(nextSave, true);
+      engineRef.current?.applyCustomization(buildCustomization(nextSave, { carId: id }));
+      engineRef.current?.playBoltOnClick('car');
+    },
+    [buildCustomization, trialItem, updateSaveData]
+  );
+
   const handleSelectOrBuyPaint = useCallback(
     (id: PaintFinishId) => {
       const current = saveDataRef.current;
@@ -202,15 +254,10 @@ export default function App() {
         equippedPaint: id,
       };
       updateSaveData(nextSave, true);
-      engineRef.current?.applyCustomization({
-        paintId: nextSave.equippedPaint,
-        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
-        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
-        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(nextSave, { paintId: id }));
       engineRef.current?.playBoltOnClick('paint');
     },
-    [trialItem, updateSaveData]
+    [buildCustomization, updateSaveData]
   );
 
   const handleSelectOrBuySpoiler = useCallback(
@@ -228,27 +275,17 @@ export default function App() {
         };
         if (trialItem?.kind === 'spoiler') setTrialItem(null);
         updateSaveData(nextSave, true);
-        engineRef.current?.applyCustomization({
-          paintId: nextSave.equippedPaint,
-          spoilerId: nextSave.equippedSpoiler,
-          rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
-          underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
-        });
+        engineRef.current?.applyCustomization(buildCustomization(nextSave, { spoilerId: id }));
         engineRef.current?.playBoltOnClick('spoiler');
         return;
       }
       if (trialItem?.kind === 'spoiler') setTrialItem(null);
       const nextSave: GameSaveData = { ...current, equippedSpoiler: id };
       updateSaveData(nextSave, true);
-      engineRef.current?.applyCustomization({
-        paintId: nextSave.equippedPaint,
-        spoilerId: nextSave.equippedSpoiler,
-        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
-        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(nextSave, { spoilerId: id }));
       engineRef.current?.playBoltOnClick('spoiler');
     },
-    [trialItem, updateSaveData]
+    [buildCustomization, trialItem, updateSaveData]
   );
 
   const handleSelectOrBuyRim = useCallback(
@@ -266,27 +303,17 @@ export default function App() {
         };
         if (trialItem?.kind === 'rim') setTrialItem(null);
         updateSaveData(nextSave, true);
-        engineRef.current?.applyCustomization({
-          paintId: nextSave.equippedPaint,
-          spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
-          rimId: nextSave.equippedRim,
-          underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
-        });
+        engineRef.current?.applyCustomization(buildCustomization(nextSave, { rimId: id }));
         engineRef.current?.playBoltOnClick('rim');
         return;
       }
       if (trialItem?.kind === 'rim') setTrialItem(null);
       const nextSave: GameSaveData = { ...current, equippedRim: id };
       updateSaveData(nextSave, true);
-      engineRef.current?.applyCustomization({
-        paintId: nextSave.equippedPaint,
-        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
-        rimId: nextSave.equippedRim,
-        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : nextSave.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(nextSave, { rimId: id }));
       engineRef.current?.playBoltOnClick('rim');
     },
-    [trialItem, updateSaveData]
+    [buildCustomization, trialItem, updateSaveData]
   );
 
   const handleSelectOrBuyUnderglow = useCallback(
@@ -304,94 +331,62 @@ export default function App() {
         };
         if (trialItem?.kind === 'underglow') setTrialItem(null);
         updateSaveData(nextSave, true);
-        engineRef.current?.applyCustomization({
-          paintId: nextSave.equippedPaint,
-          spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
-          rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
-          underglowId: nextSave.equippedUnderglow,
-        });
+        engineRef.current?.applyCustomization(buildCustomization(nextSave, { underglowId: id }));
         engineRef.current?.playBoltOnClick('underglow');
         return;
       }
       if (trialItem?.kind === 'underglow') setTrialItem(null);
       const nextSave: GameSaveData = { ...current, equippedUnderglow: id };
       updateSaveData(nextSave, true);
-      engineRef.current?.applyCustomization({
-        paintId: nextSave.equippedPaint,
-        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : nextSave.equippedSpoiler,
-        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : nextSave.equippedRim,
-        underglowId: nextSave.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(nextSave, { underglowId: id }));
       engineRef.current?.playBoltOnClick('underglow');
     },
-    [trialItem, updateSaveData]
+    [buildCustomization, trialItem, updateSaveData]
+  );
+
+  const handlePreviewCar = useCallback(
+    (id: CarId) => {
+      engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current, { carId: id }));
+      engineRef.current?.playBoltOnClick('car');
+    },
+    [buildCustomization]
   );
 
   const handlePreviewPaint = useCallback(
     (id: PaintFinishId) => {
-      const cur = saveDataRef.current;
-      engineRef.current?.applyCustomization({
-        paintId: id,
-        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
-        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
-        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current, { paintId: id }));
       engineRef.current?.playBoltOnClick('paint');
     },
-    [trialItem]
+    [buildCustomization]
   );
 
   const handlePreviewSpoiler = useCallback(
     (id: SpoilerStyleId) => {
-      const cur = saveDataRef.current;
-      engineRef.current?.applyCustomization({
-        paintId: cur.equippedPaint,
-        spoilerId: id,
-        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
-        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current, { spoilerId: id }));
       engineRef.current?.playBoltOnClick('spoiler');
     },
-    [trialItem]
+    [buildCustomization]
   );
 
   const handlePreviewRim = useCallback(
     (id: RimFinishId) => {
-      const cur = saveDataRef.current;
-      engineRef.current?.applyCustomization({
-        paintId: cur.equippedPaint,
-        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
-        rimId: id,
-        underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current, { rimId: id }));
       engineRef.current?.playBoltOnClick('rim');
     },
-    [trialItem]
+    [buildCustomization]
   );
 
   const handlePreviewUnderglow = useCallback(
     (id: UnderglowId) => {
-      const cur = saveDataRef.current;
-      engineRef.current?.applyCustomization({
-        paintId: cur.equippedPaint,
-        spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
-        rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
-        underglowId: id,
-      });
+      engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current, { underglowId: id }));
       engineRef.current?.playBoltOnClick('underglow');
     },
-    [trialItem]
+    [buildCustomization]
   );
 
   const handleRevertPreview = useCallback(() => {
-    const cur = saveDataRef.current;
-    engineRef.current?.applyCustomization({
-      paintId: cur.equippedPaint,
-      spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
-      rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
-      underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
-    });
-  }, [trialItem]);
+    engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current));
+  }, [buildCustomization]);
 
   const handleGarageFocus = useCallback((part: GarageFocusPart) => {
     engineRef.current?.setGarageFocus(part);
@@ -460,7 +455,7 @@ export default function App() {
   }, [updateSaveData]);
 
   const handleTrialGarageItem = useCallback(
-    async (kind: 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => {
+    async (kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => {
       if (rewardAdLoading) return;
       setRewardAdLoading(true);
       try {
@@ -468,15 +463,18 @@ export default function App() {
         if (watched) {
           const cur = saveDataRef.current;
           const label =
-            kind === 'paint'
-              ? getPaintFinish(id as PaintFinishId).name
-              : kind === 'spoiler'
-                ? getSpoilerStyle(id as SpoilerStyleId).name
-                : kind === 'rim'
-                  ? getRimFinish(id as RimFinishId).name
-                  : `${getUnderglowSpec(id as UnderglowId).name} Glow`;
+            kind === 'car'
+              ? getCarSpec(id as CarId).name
+              : kind === 'paint'
+                ? getPaintFinish(id as PaintFinishId).name
+                : kind === 'spoiler'
+                  ? getSpoilerStyle(id as SpoilerStyleId).name
+                  : kind === 'rim'
+                    ? getRimFinish(id as RimFinishId).name
+                    : `${getUnderglowSpec(id as UnderglowId).name} Glow`;
           setTrialItem({ kind, id, label });
           engineRef.current?.applyCustomization({
+            carId: kind === 'car' ? (id as CarId) : cur.equippedCar,
             paintId: kind === 'paint' ? (id as PaintFinishId) : cur.equippedPaint,
             spoilerId: kind === 'spoiler' ? (id as SpoilerStyleId) : cur.equippedSpoiler,
             rimId: kind === 'rim' ? (id as RimFinishId) : cur.equippedRim,
@@ -536,16 +534,10 @@ export default function App() {
     setGarageOpen(false);
     engineRef.current?.setGaragePreview(false);
     // Apply trial item override for this race if active
-    const cur = saveDataRef.current;
-    engineRef.current?.applyCustomization({
-      paintId: trialItem?.kind === 'paint' ? (trialItem.id as PaintFinishId) : cur.equippedPaint,
-      spoilerId: trialItem?.kind === 'spoiler' ? (trialItem.id as SpoilerStyleId) : cur.equippedSpoiler,
-      rimId: trialItem?.kind === 'rim' ? (trialItem.id as RimFinishId) : cur.equippedRim,
-      underglowId: trialItem?.kind === 'underglow' ? (trialItem.id as UnderglowId) : cur.equippedUnderglow,
-    });
+    engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current));
     engineRef.current?.startRace();
     trackAnalyticsEvent('race_started', { level: telemetry.levelId, mode: telemetry.gameMode });
-  }, [applyInput, telemetry.gameMode, telemetry.levelId, touchControlsEnabled, trialItem]);
+  }, [applyInput, buildCustomization, telemetry.gameMode, telemetry.levelId, touchControlsEnabled]);
 
   const handleNextLevel = useCallback(() => {
     const engine = engineRef.current;
@@ -571,6 +563,7 @@ export default function App() {
     engineRef.current?.setStartWithFullNitro(false);
     const cur = saveDataRef.current;
     engineRef.current?.applyCustomization({
+      carId: cur.equippedCar,
       paintId: cur.equippedPaint,
       spoilerId: cur.equippedSpoiler,
       rimId: cur.equippedRim,
@@ -674,6 +667,7 @@ export default function App() {
       engine.setTimeOfDay(normalized.timeOfDay || 'day');
       engine.syncCollectedStars(normalized.collectedStarIds || []);
       engine.applyCustomization({
+        carId: normalized.equippedCar || 'veloce_s7',
         paintId: normalized.equippedPaint,
         spoilerId: normalized.equippedSpoiler,
         rimId: normalized.equippedRim,
@@ -939,6 +933,12 @@ export default function App() {
         engineRef.current?.toggleCameraMode();
       } else if (e.code === 'KeyR') {
         engineRef.current?.triggerInstantReset();
+      } else if (telemetry.isArena && telemetry.phase === 'racing' && e.code === 'Digit1') {
+        engineRef.current?.respawnFoundrySector('yard');
+      } else if (telemetry.isArena && telemetry.phase === 'racing' && e.code === 'Digit2') {
+        engineRef.current?.respawnFoundrySector('mid');
+      } else if (telemetry.isArena && telemetry.phase === 'racing' && e.code === 'Digit3') {
+        engineRef.current?.respawnFoundrySector('sky');
       } else if (e.code === 'KeyY' && telemetry.showReviveCard && telemetry.reviveAvailable) {
         void handleWatchReviveAd();
       } else if (e.code === 'KeyP') {
@@ -968,7 +968,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [applyInput, handleWatchReviveAd, telemetry.reviveAvailable, telemetry.showReviveCard]);
+  }, [applyInput, handleWatchReviveAd, telemetry.isArena, telemetry.phase, telemetry.reviveAvailable, telemetry.showReviveCard]);
 
   return (
     <main onContextMenu={(event) => event.preventDefault()} className="relative w-full h-full overflow-hidden bg-slate-950">
@@ -1021,10 +1021,12 @@ export default function App() {
           minimapRef={minimapRef}
           onSelectLevel={handleSelectLevel}
           onUnlockLevelWithCoins={handleUnlockLevelWithCoins}
+          onSelectOrBuyCar={handleSelectOrBuyCar}
           onSelectOrBuyPaint={handleSelectOrBuyPaint}
           onSelectOrBuySpoiler={handleSelectOrBuySpoiler}
           onSelectOrBuyRim={handleSelectOrBuyRim}
           onSelectOrBuyUnderglow={handleSelectOrBuyUnderglow}
+          onPreviewCar={handlePreviewCar}
           onPreviewPaint={handlePreviewPaint}
           onPreviewSpoiler={handlePreviewSpoiler}
           onPreviewRim={handlePreviewRim}
@@ -1060,6 +1062,7 @@ export default function App() {
           onWatchReviveAd={handleWatchReviveAd}
           onDismissRevive={() => engineRef.current?.dismissReviveCard()}
           onInstantReset={() => engineRef.current?.triggerInstantReset()}
+          onSelectFoundrySector={(sector) => engineRef.current?.respawnFoundrySector(sector)}
           onSlowMoHold={(active) => engineRef.current?.setManualSlowMo(active)}
           onWatchRewardedAd={handleWatchRewardedAd}
           onInputChange={applyInput}
