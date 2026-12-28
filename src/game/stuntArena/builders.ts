@@ -148,7 +148,11 @@ export function buildFoundryDeckGroup(
   const edgePts = [...corners, corners[0]].map(
     ([cx, cz]) => new THREE.Vector3(cx, surface.sx * cx + surface.sz * cz + 0.06, cz)
   );
-  const edgeCurve = new THREE.CatmullRomCurve3(edgePts, false, 'centripetal', 0.01);
+  // Use straight edge segments; a spline rounds/overshoots the rectangular driving surface.
+  const edgeCurve = new THREE.CurvePath<THREE.Vector3>();
+  for (let i = 0; i < edgePts.length - 1; i++) {
+    edgeCurve.add(new THREE.LineCurve3(edgePts[i], edgePts[i + 1]));
+  }
   const edgeGeo = new THREE.TubeGeometry(edgeCurve, 24, 0.13, 6, false);
   const edgeMesh = new THREE.Mesh(
     edgeGeo,
@@ -519,6 +523,53 @@ export function buildSkylineFoundryStructure(
     const deck = buildFoundryDeckGroup(s, sharedMats, disposables);
     group.add(deck);
   }
+
+  // High-contrast route arrows on the actual connected climbs and launch approaches.
+  // One shared geometry/material keeps the additional cost low on mobile.
+  const arrowShape = new THREE.Shape();
+  arrowShape.moveTo(-0.34, -1.6);
+  arrowShape.lineTo(0.34, -1.6);
+  arrowShape.lineTo(0.34, 0.25);
+  arrowShape.lineTo(1.0, 0.25);
+  arrowShape.lineTo(0, 1.65);
+  arrowShape.lineTo(-1.0, 0.25);
+  arrowShape.lineTo(-0.34, 0.25);
+  arrowShape.closePath();
+  const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+  const arrowMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a, polygonOffset: true, polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const routeArrows: Array<{ id: string; alongX: boolean; count: number }> = [
+    { id: 'mid-access', alongX: false, count: 5 },
+    { id: 'sky-access', alongX: false, count: 3 },
+    { id: 'runway', alongX: true, count: 4 },
+    { id: 'drop-chute', alongX: true, count: 3 },
+  ];
+  for (const route of routeArrows) {
+    const surface = FOUNDRY_SURFACES.find((s) => s.id === route.id);
+    if (!surface) continue;
+    const normal = new THREE.Vector3(-surface.sx, 1, -surface.sz).normalize();
+    const forward = route.alongX
+      ? new THREE.Vector3(1, surface.sx, 0).normalize()
+      : new THREE.Vector3(0, surface.sz, 1).normalize();
+    const lateral = new THREE.Vector3().crossVectors(forward, normal).normalize();
+    const q = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(lateral, forward, normal)
+    );
+    const span = route.alongX ? surface.w : surface.d;
+    for (let i = 0; i < route.count; i++) {
+      const offset = (i + 0.5) / route.count * span - span / 2;
+      const dx = route.alongX ? offset : 0;
+      const dz = route.alongX ? 0 : offset;
+      const arrow = new THREE.Mesh(arrowGeo, arrowMat);
+      arrow.position.set(surface.x + dx, surface.y + surface.sx * dx + surface.sz * dz, surface.z + dz);
+      arrow.position.addScaledVector(normal, 0.075);
+      arrow.quaternion.copy(q);
+      group.add(arrow);
+    }
+  }
+  disposables.push(arrowGeo, arrowMat);
 
   // Instanced structural steel support columns (exact same coordinates as physics obstacles!)
   const columnPlacements = getFoundryColumnPlacements();
