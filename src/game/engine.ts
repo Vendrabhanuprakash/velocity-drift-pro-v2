@@ -3774,16 +3774,23 @@ export class RacingEngine {
     const groundY = stunt.surfaceY;
     this.playerGroundY = groundY;
 
-    // Launch off ramp crest when leaving a ramp at speed!
-    if (!r.isAirborne && r.wasOnRamp && !stunt.onRamp && r.speed > 10 && r.lastRampSlope > 0.08) {
+    // Continuous climb-to-deck seams must not trigger a jump. Only dedicated
+    // kickers or a genuine unsupported uphill edge launch the car in this arena.
+    const foundryKicker = this.foundryLastSurfaceId === 'gap-kicker' ||
+      this.foundryLastSurfaceId === 'mega-kicker';
+    const foundryUphill = vx * preStunt.rampDirX + vz * preStunt.rampDirZ > 0;
+    const shouldLaunch = !this.track.isArena ||
+      (foundryUphill && (foundryKicker || r.y - groundY > 1.35));
+    if (!r.isAirborne && r.wasOnRamp && !stunt.onRamp && r.speed > 10 &&
+        r.lastRampSlope > 0.08 && shouldLaunch) {
       r.isAirborne = true;
       r.airTime = 0;
       if (this.track.isArena && this.foundryLastSurfaceId === 'gap-kicker' && r.speed > 8) {
         r.speed = THREE.MathUtils.clamp(r.speed, 17, 24);
-        r.vy = 9.5;
+        r.vy = 5.0;
       } else if (this.track.isArena && this.foundryLastSurfaceId === 'mega-kicker' && r.speed > 8) {
-        r.speed = THREE.MathUtils.clamp(r.speed, 26, 36);
-        r.vy = 19.5;
+        r.speed = THREE.MathUtils.clamp(r.speed, 26, 32);
+        r.vy = 13.5;
       } else if (this.track.isArena) {
         // Bigger launch upward velocity for heroic 2.5s–3.5s Mega Ramp hang time!
         r.vy = THREE.MathUtils.clamp(r.speed * r.lastRampSlope * 1.38, 12.0, 29.0);
