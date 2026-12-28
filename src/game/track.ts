@@ -252,10 +252,10 @@ export class RacingTrack {
         this.minimapPoints.push({ x: point.x, z: point.z });
       }
       this.bounds = {
-        minX: -this.arenaHalfSize,
-        maxX: this.arenaHalfSize,
-        minZ: -this.arenaHalfSize,
-        maxZ: this.arenaHalfSize,
+        minX: -FOUNDRY_YARD_HALF_X,
+        maxX: FOUNDRY_YARD_HALF_X,
+        minZ: -FOUNDRY_YARD_HALF_Z,
+        maxZ: FOUNDRY_YARD_HALF_Z,
       };
       this.startFinishSampleIdx = 0;
       this.buildArenaWorld(textures);
@@ -2248,7 +2248,6 @@ export class RacingTrack {
    */
   private buildArenaWorld(textures: ProceduralTextures): void {
     const half = this.arenaHalfSize;
-    const size = half * 2;
     const dummy = new THREE.Object3D();
 
     // Shared soft radial contact shadow helper (single draw-call material across props)
@@ -2289,7 +2288,7 @@ export class RacingTrack {
     grateTex.needsUpdate = true;
 
     // 1. Main wet/scuffed industrial asphalt stunt deck
-    const deckGeo = new THREE.PlaneGeometry(size, size);
+    const deckGeo = new THREE.PlaneGeometry(FOUNDRY_YARD_HALF_X * 2, FOUNDRY_YARD_HALF_Z * 2);
     deckGeo.rotateX(-Math.PI / 2);
     const deckMat = new THREE.MeshStandardMaterial({
       color: 0xd0d6de,
@@ -2306,7 +2305,7 @@ export class RacingTrack {
     this.group.add(deck);
 
     // Underside cast-concrete deck slab + steel bumper fascia
-    const slabGeo = new THREE.BoxGeometry(size + 4.4, 14, size + 4.4);
+    const slabGeo = new THREE.BoxGeometry(FOUNDRY_YARD_HALF_X * 2 + 4.4, 14, FOUNDRY_YARD_HALF_Z * 2 + 4.4);
     const slabMat = new THREE.MeshStandardMaterial({
       color: 0x626b77,
       map: slabConcreteTex,
@@ -2319,7 +2318,9 @@ export class RacingTrack {
     this.group.add(slab);
 
     // Subtle steel I-beam edge fascia ring flush around slab rim
-    const fasciaGeo = new THREE.BoxGeometry(size + 5.0, 1.35, 1.1);
+    const fasciaGeo = new THREE.BoxGeometry(FOUNDRY_YARD_HALF_X * 2 + 5.0, 1.35, 1.1);
+    const fasciaGeoZ = new THREE.BoxGeometry(FOUNDRY_YARD_HALF_Z * 2 + 5.0, 1.35, 1.1);
+    this.disposables.push(fasciaGeoZ);
     const darkSteelMat = new THREE.MeshStandardMaterial({
       color: 0x2c3440,
       roughness: 0.42,
@@ -2327,12 +2328,12 @@ export class RacingTrack {
       envMapIntensity: 0.9,
     });
     for (const [fx, fz, ry] of [
-      [0, -half - 2.1, 0],
-      [0, half + 2.1, 0],
-      [-half - 2.1, 0, Math.PI / 2],
-      [half + 2.1, 0, Math.PI / 2],
+      [0, -FOUNDRY_YARD_HALF_Z - 2.1, 0],
+      [0, FOUNDRY_YARD_HALF_Z + 2.1, 0],
+      [-FOUNDRY_YARD_HALF_X - 2.1, 0, Math.PI / 2],
+      [FOUNDRY_YARD_HALF_X + 2.1, 0, Math.PI / 2],
     ] as Array<[number, number, number]>) {
-      const f = new THREE.Mesh(fasciaGeo, darkSteelMat);
+      const f = new THREE.Mesh(ry === 0 ? fasciaGeo : fasciaGeoZ, darkSteelMat);
       f.position.set(fx, -0.7, fz);
       f.rotation.y = ry;
       this.group.add(f);
