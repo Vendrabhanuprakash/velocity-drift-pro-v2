@@ -5,6 +5,7 @@ import {
   FOUNDRY_LANE_RADIUS_X,
   FOUNDRY_LANE_RADIUS_Z,
   FOUNDRY_RINGS,
+  FOUNDRY_STATIC_OBSTACLES,
   FOUNDRY_SURFACES,
   FOUNDRY_YARD_HALF_X,
   FOUNDRY_YARD_HALF_Z,
@@ -91,7 +92,7 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 2]);
-      for (const cx of FOUNDRY_LANE_CENTERS_X) {
+      for (const cx of foundrySector === 'yard' ? FOUNDRY_LANE_CENTERS_X : []) {
         const c = mapTransform(cx, FOUNDRY_LANE_CENTER_Z, w, h);
         ctx.beginPath();
         ctx.ellipse(
@@ -109,7 +110,7 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(
 
       // Render every real Foundry surface layered by elevation
       const sorted = [...FOUNDRY_SURFACES]
-        .filter((s) => s.kind !== 'ground')
+        .filter((s) => s.kind !== 'ground' && s.sector === foundrySector)
         .sort((a, b) => a.y - b.y);
 
       for (const s of sorted) {
@@ -142,8 +143,23 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(
         ctx.strokeRect(p0.px, p0.py, rw, rh);
       }
 
-      // Boost rings on the sky route
-      for (const ring of FOUNDRY_RINGS) {
+      // Ground obstacles are useful only when the player is in the yard.
+      if (foundrySector === 'yard') {
+        ctx.fillStyle = 'rgba(248, 113, 113, 0.86)';
+        for (const obstacle of FOUNDRY_STATIC_OBSTACLES) {
+          const p = mapTransform(obstacle.x, obstacle.z, w, h);
+          ctx.save();
+          ctx.translate(p.px, p.py);
+          ctx.rotate(obstacle.rotY ?? 0);
+          const ow = Math.max(2, obstacle.halfW * p.scale);
+          const oh = Math.max(2, obstacle.halfD * p.scale);
+          ctx.fillRect(-ow, -oh, ow * 2, oh * 2);
+          ctx.restore();
+        }
+      }
+
+      // Exactly one active tier is shown, so stacked decks do not obscure the route.
+      for (const ring of foundrySector === 'sky' ? FOUNDRY_RINGS : []) {
         const rp = mapTransform(ring.x, ring.z, w, h);
         ctx.beginPath();
         ctx.arc(rp.px, rp.py, 2.8, 0, Math.PI * 2);
@@ -151,28 +167,27 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(
         ctx.fill();
       }
 
-      // Elevation tier labels
-      ctx.font = 'bold 8px monospace';
+      // Keep a single next-route marker legible even on the compact mobile map.
+      const marker = foundrySector === 'yard'
+        ? { x: -58, z: -89, text: 'UP' }
+        : foundrySector === 'mid'
+          ? { x: -58, z: 48, text: 'UP' }
+          : { x: 101, z: 95, text: 'EXIT' };
+      const mp = mapTransform(marker.x, marker.z, w, h);
+      ctx.font = 'bold 10px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
-      const lblSky = mapTransform(-18, 95, w, h);
-      ctx.fillText('SKY 42m', lblSky.px, lblSky.py + 2.5);
-      const lblBonus = mapTransform(60, 95, w, h);
+      ctx.strokeStyle = '#0b0f15';
+      ctx.lineWidth = 3;
+      ctx.strokeText(marker.text, mp.px, mp.py + 3);
       ctx.fillStyle = '#fef08a';
-      ctx.fillText('×3', lblBonus.px, lblBonus.py - 5);
-      const lblMid = mapTransform(-30, 14, w, h);
-      ctx.fillStyle = 'rgba(125, 211, 252, 0.85)';
-      ctx.fillText('MID 20m', lblMid.px, lblMid.py + 2);
-      const lblYard = mapTransform(38, -58, w, h);
-      ctx.fillStyle = 'rgba(203, 213, 225, 0.68)';
-      ctx.fillText('YARD 0m', lblYard.px, lblYard.py);
+      ctx.fillText(marker.text, mp.px, mp.py + 3);
 
       // Moving yard box trucks
-      for (const tr of trucks) {
+      for (const tr of foundrySector === 'yard' ? trucks : []) {
         const tp = mapTransform(tr.x, tr.z, w, h);
         ctx.save();
         ctx.translate(tp.px, tp.py);
-        ctx.rotate(-tr.yaw);
+        ctx.rotate(tr.yaw);
         ctx.fillStyle = '#fb923c';
         ctx.fillRect(-1.4, -2.5, 2.8, 5.0);
         ctx.restore();
@@ -331,7 +346,7 @@ export const Minimap = forwardRef<MinimapHandle, MinimapProps>(
     }, [trackOutline, isArena, foundrySector]);
 
     const tierLabel =
-      foundrySector === 'sky' ? 'SKY 42–54m' : foundrySector === 'mid' ? 'MID 18–20m' : 'YARD 0m';
+      foundrySector === 'sky' ? 'SKY 38–54m' : foundrySector === 'mid' ? 'MID 18–42m' : 'YARD 0m';
 
     return (
       <div className="vdp-hud-panel p-1.5 sm:p-2 max-w-full">
