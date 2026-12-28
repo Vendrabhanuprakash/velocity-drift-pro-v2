@@ -1,7 +1,19 @@
 import * as THREE from 'three';
-import { LevelConfig, LevelId } from '../types/racing';
+import { GameMode, LevelConfig, LevelId } from '../types/racing';
 import { LEVELS } from './levels';
 import { ProceduralTextures } from './textures';
+import {
+  buildDriftTrackEnvironment,
+  HorizonRoadPool,
+  type DriftClippingPoint,
+} from './driftTracks';
+import {
+  FoundryDriftParkLayout,
+  FOUNDRY_FACILITY_HALF_X,
+  FOUNDRY_FACILITY_HALF_Z,
+} from './foundryDriftPark/layout';
+import { buildFoundryDriftParkEnvironment } from './foundryDriftPark/builder';
+import type { HorizonRegionSpec } from './horizonHighway';
 import {
   FOUNDRY_RINGS,
   FOUNDRY_STATIC_OBSTACLES,
@@ -105,6 +117,8 @@ export interface CollectibleStar {
 export class RacingTrack {
   public readonly levelConfig: LevelConfig;
   public readonly isArena: boolean;
+  public readonly isDriftTrack: boolean;
+  public readonly isAdventure: boolean;
   public readonly arenaHalfSize = 148;
   public readonly roadHalfWidth: number;
   public readonly shoulderHalfWidth: number;
@@ -124,6 +138,9 @@ export class RacingTrack {
   public readonly nitroPads: NitroPad[] = [];
   public readonly nitroRings: NitroRing[] = [];
   public readonly collectibleStars: CollectibleStar[] = [];
+  public readonly clippingPoints: DriftClippingPoint[] = [];
+  public readonly foundryDriftLayout?: FoundryDriftParkLayout;
+  private horizonPool?: HorizonRoadPool;
   private bankBowl?: { cx: number; cz: number; innerR: number; outerR: number; maxH: number; startAng: number; endAng: number };
   private foundryVisuals?: FoundryArenaVisuals;
   private nightEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; day: number; night: number }> = [];
@@ -146,14 +163,73 @@ export class RacingTrack {
   private readonly sampleCount = 1200;
   private disposables: Array<{ dispose: () => void }> = [];
 
-  constructor(levelId: LevelId, textures: ProceduralTextures) {
+  constructor(levelId: LevelId, textures: ProceduralTextures, mode: GameMode = 'race') {
     const levelDef = LEVELS[levelId];
     this.levelConfig = levelDef.config;
     this.isArena = Boolean(this.levelConfig.isArena);
+    this.isDriftTrack = Boolean(this.levelConfig.isDriftTrack);
+    this.isAdventure = Boolean(this.levelConfig.isAdventure);
     this.roadHalfWidth = this.levelConfig.roadHalfWidth;
     this.shoulderHalfWidth = this.levelConfig.shoulderHalfWidth;
     this.guardrailOffset = this.levelConfig.guardrailOffset;
     this.respawnDistance = this.levelConfig.respawnDistance;
+
+    if (this.isAdventure) {
+      this.curve = new THREE.CatmullRomCurve3(levelDef.waypoints, false, 'centripetal', 0.15);
+      this.totalLength = this.curve.getLength();
+      this.samples.push({
+        t: 0,
+        point: new THREE.Vector3(0, 0, 0),
+        tangent: new THREE.Vector3(0, 0, -1),
+        right: new THREE.Vector3(1, 0, 0),
+        curvature: 0,
+        heading: Math.PI,
+      });
+      this.minimapPoints.push({ x: 0, z: 0 }, { x: 0, z: -200 });
+      this.bounds = { minX: -20, maxX: 20, minZ: -600, maxZ: 20 };
+      this.startFinishSampleIdx = 0;
+      this.horizonPool = new HorizonRoadPool();
+      this.group.add(this.horizonPool.group);
+      return;
+    }
+
+    if (this.levelConfig.theme === 'drift_foundry') {
+      const fdpLayout = new FoundryDriftParkLayout();
+      this.foundryDriftLayout = fdpLayout;
+      this.curve = new THREE.CatmullRomCurve3(levelDef.waypoints, true, 'centripetal', 0.42);
+      this.totalLength = fdpLayout.outerTotalLength;
+      const up = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < fdpLayout.outerCircuit.length; i++) {
+        const pt = fdpLayout.outerCircuit[i];
+        const tangent = new THREE.Vector3(pt.tx, 0, pt.tz).normalize();
+        const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+        this.samples.push({
+          t: i / fdpLayout.outerCircuit.length,
+          point: new THREE.Vector3(pt.x, pt.y, pt.z),
+          tangent,
+          right,
+          curvature: pt.curvature,
+          heading: pt.heading,
+        });
+        if (i % 4 === 0) {
+          this.minimapPoints.push({ x: pt.x, z: pt.z });
+        }
+      }
+      this.bounds = {
+        minX: -FOUNDRY_FACILITY_HALF_X,
+        maxX: FOUNDRY_FACILITY_HALF_X,
+        minZ: -FOUNDRY_FACILITY_HALF_Z,
+        maxZ: FOUNDRY_FACILITY_HALF_Z,
+      };
+      this.startFinishSampleIdx = fdpLayout.startFinishIdx;
+      for (const cp of fdpLayout.clippingPoints) {
+        this.clippingPoints.push({ x: cp.x, y: cp.y, z: cp.z, heading: cp.heading });
+      }
+      const built = buildFoundryDriftParkEnvironment(fdpLayout);
+      this.group.add(built.group);
+      this.disposables.push(...built.disposables);
+      return;
+    }
 
     if (this.isArena) {
       this.curve = new THREE.CatmullRomCurve3(levelDef.waypoints, true, 'centripetal', 0.15);
@@ -255,9 +331,30 @@ export class RacingTrack {
     this.buildGuardrails(textures);
     this.buildChevronTurnSigns(textures);
     this.buildStartFinishGantry(textures);
-    this.buildTerrainAndWater(textures);
-    this.buildScenicFoliageAndRocks();
-    this.buildTrackStunts();
+    if (this.isDriftTrack) {
+      const driftEnv = buildDriftTrackEnvironment(
+        this.levelConfig.theme,
+        this.samples,
+        this.roadHalfWidth,
+        this.guardrailOffset,
+        this.group
+      );
+      this.clippingPoints.push(...driftEnv.clippingPoints);
+      this.disposables.push(...driftEnv.disposables);
+      this.nightEmissiveMats.push(...driftEnv.nightEmissiveMats);
+    } else {
+      this.buildTerrainAndWater(textures);
+      this.buildScenicFoliageAndRocks();
+      // Preserve clean circuit racing: only inject stunt ramps/rings/pads on Circuits 1-3 in explicit Trick mode.
+      if (mode === 'trick') {
+        this.buildTrackStunts();
+      }
+    }
+  }
+
+  public updateHorizon(playerZ: number): HorizonRegionSpec | null {
+    if (!this.horizonPool) return null;
+    return this.horizonPool.update(playerZ);
   }
 
   public getSampleByIndex(idx: number): TrackSample {
@@ -267,6 +364,41 @@ export class RacingTrack {
   }
 
   public getTrackInfoAt(x: number, z: number, hintIdx?: number): TrackQueryResult {
+    if (this.isAdventure) {
+      return {
+        sampleIdx: 0,
+        t: 0,
+        point: new THREE.Vector3(0, 0, z),
+        tangent: new THREE.Vector3(0, 0, -1),
+        right: new THREE.Vector3(1, 0, 0),
+        signedOffset: x,
+        dist: Math.abs(x),
+        surfaceY: 0,
+        curvature: 0,
+        heading: Math.PI,
+      };
+    }
+
+    if (this.foundryDriftLayout) {
+      const q = this.foundryDriftLayout.querySurface(x, z);
+      const tx = Math.sin(q.heading);
+      const tz = Math.cos(q.heading);
+      const rx = -tz;
+      const rz = tx;
+      return {
+        sampleIdx: 0,
+        t: 0,
+        point: new THREE.Vector3(q.nearestX, q.surfaceY, q.nearestZ),
+        tangent: new THREE.Vector3(tx, 0, tz),
+        right: new THREE.Vector3(rx, 0, rz),
+        signedOffset: q.signedOffset,
+        dist: q.inScoringZone ? Math.min(q.distFromCenter, this.roadHalfWidth * 0.5) : q.distFromCenter,
+        surfaceY: q.surfaceY,
+        curvature: q.curvature,
+        heading: q.heading,
+      };
+    }
+
     if (this.isArena) {
       const s = this.samples[0];
       const stunt = this.getStuntSurfaceAt(x, z, 0);
@@ -2710,6 +2842,8 @@ export class RacingTrack {
   }
 
   public dispose(): void {
+    this.horizonPool?.dispose();
+    this.horizonPool = undefined;
     for (const d of this.disposables) {
       d.dispose();
     }

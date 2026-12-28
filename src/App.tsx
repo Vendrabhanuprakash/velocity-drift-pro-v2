@@ -23,15 +23,33 @@ import {
   trackAnalyticsEvent,
 } from './playgama';
 import { getCarSpec, getPaintFinish, getRimFinish, getSpoilerStyle, getUnderglowSpec } from './game/garage';
+import { getDroneSpec } from './game/horizonHighway';
 import { detectInitialLanguage } from './game/i18n';
-import { getDailyCrateReward, getMissionByIndex, getTodayKey } from './game/missions';
+import { getLevelsForMode } from './game/levels';
+import type { FoundryDriftEventId, FoundryDriftSectionId } from './game/foundryDriftPark/layout';
+import {
+  getDailyCrateReward,
+  getDailyObjectiveForDate,
+  getMissionByIndex,
+  getTodayKey,
+  getUpgradeCost,
+  getWeekKey,
+  getWeeklyChallengeForWeek,
+  evaluateDriftMedal,
+  pickBetterMedal,
+} from './game/missions';
+import { emitTelemetry, emitTelemetryOnce, setTelemetryContext } from './game/telemetry';
 import {
   CarId,
+  ControlLayout,
+  DroneId,
   GameMode,
   GarageFocusPart,
+  GraphicsQuality,
   HudTelemetry,
   InputState,
   LanguageCode,
+  LapCountOption,
   LevelId,
   MinimapRacerPoint,
   PaintFinishId,
@@ -40,6 +58,7 @@ import {
   SpoilerStyleId,
   TimeOfDay,
   UnderglowId,
+  UpgradeKey,
 } from './types/racing';
 
 const INITIAL_TELEMETRY: HudTelemetry = {
@@ -118,6 +137,7 @@ export default function App() {
   const [inputState, setInputState] = useState<InputState>(INITIAL_INPUT);
   const [trackOutline, setTrackOutline] = useState<{
     points: Array<{ x: number; z: number }>;
+    extraPaths?: Array<Array<{ x: number; z: number }>>;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
     finishLine: { x: number; z: number; heading: number };
   } | null>(null);
@@ -143,6 +163,11 @@ export default function App() {
   const missionAwardLockRef = useRef<number>(-1);
   const maxAirTimeThisRunRef = useRef(0);
   const maxSpeedThisRunRef = useRef(0);
+  const sessionStartMsRef = useRef(Date.now());
+  const runDistanceAccumRef = useRef(0);
+  const [ftueHintFlags, setFtueHintFlags] = useState({ steered: false, drifted: false, boosted: false });
+  const [lastEarnedMedal, setLastEarnedMedal] = useState<'none' | 'bronze' | 'silver' | 'gold'>('none');
+  const [newBestBadge, setNewBestBadge] = useState<string | null>(null);
 
   const inputRef = useRef<InputState>({ ...INITIAL_INPUT });
 
@@ -161,13 +186,20 @@ export default function App() {
     engineRef.current?.setInput(partial);
   }, []);
 
-  const handleSelectLevel = useCallback((levelId: LevelId) => {
+  const handleSelectLevel = useCallback((levelId: LevelId, modeOverride?: GameMode) => {
     if (!saveDataRef.current.unlockedLevels.includes(levelId)) return;
     const engine = engineRef.current;
     if (!engine) return;
-    engine.setLevel(levelId);
+    engine.setLevel(levelId, modeOverride);
+    if (modeOverride) {
+      setTelemetryContext({ gameMode: modeOverride });
+      const cur = saveDataRef.current;
+      if (cur.lastMode !== modeOverride) {
+        updateSaveData({ ...cur, lastMode: modeOverride }, true);
+      }
+    }
     setTrackOutline(engine.getTrackOutline());
-  }, []);
+  }, [updateSaveData]);
 
   const handleUnlockLevelWithCoins = useCallback(
     (levelId: LevelId) => {
@@ -426,8 +458,157 @@ export default function App() {
   );
 
   const handleSetGameMode = useCallback((mode: GameMode) => {
-    engineRef.current?.setGameMode(mode);
+    const engine = engineRef.current;
+    if (engine) {
+      const compatible = getLevelsForMode(mode);
+      const currentOk = compatible.some((l) => l.id === telemetry.levelId);
+      if (!currentOk) {
+        const nextLevel = compatible.find((l) => saveDataRef.current.unlockedLevels.includes(l.id)) ?? compatible[0];
+        if (nextLevel) {
+          engine.setLevel(nextLevel.id, mode);
+          setTrackOutline(engine.getTrackOutline());
+        } else {
+          engine.setGameMode(mode);
+        }
+      } else {
+        engine.setGameMode(mode);
+        setTrackOutline(engine.getTrackOutline());
+      }
+    }
+    setTelemetryContext({ gameMode: mode });
+    trackAnalyticsEvent('mode_selected', { mode });
+    const cur = saveDataRef.current;
+    if (cur.lastMode !== mode) {
+      updateSaveData({ ...cur, lastMode: mode }, true);
+    }
+  }, [telemetry.levelId, updateSaveData]);
+
+  const handleSetFoundryDriftEvent = useCallback((eventId: FoundryDriftEventId) => {
+    engineRef.current?.setFoundryDriftEvent(eventId);
   }, []);
+
+  const handleSelectFoundryDriftSection = useCallback((section: FoundryDriftSectionId) => {
+    engineRef.current?.respawnFoundryDriftSection(section);
+  }, []);
+
+  const handleSetControlLayout = useCallback((layout: ControlLayout) => {
+    applyInput(INITIAL_INPUT);
+    engineRef.current?.setControlLayout(layout);
+    updateSaveData({ ...saveDataRef.current, controlLayout: layout }, true);
+  }, [applyInput, updateSaveData]);
+
+  const handleSetSteeringSensitivity = useCallback((value: number) => {
+    const clamped = Math.max(0.6, Math.min(1.5, Number(value.toFixed(2))));
+    engineRef.current?.setSteeringSensitivity(clamped);
+    updateSaveData({ ...saveDataRef.current, steeringSensitivity: clamped }, true);
+  }, [updateSaveData]);
+
+  const handleSetReducedShake = useCallback((enabled: boolean) => {
+    engineRef.current?.setReducedShake(enabled);
+    updateSaveData({ ...saveDataRef.current, reducedShake: enabled }, true);
+  }, [updateSaveData]);
+
+  const handleSetGraphicsQuality = useCallback((preset: GraphicsQuality) => {
+    engineRef.current?.setGraphicsQuality(preset);
+    setTelemetryContext({ graphicsPreset: preset });
+    trackAnalyticsEvent('graphics_quality_changed', { preset, source: 'user' });
+    updateSaveData({ ...saveDataRef.current, graphicsQuality: preset }, true);
+  }, [updateSaveData]);
+
+  const handleBuyUpgrade = useCallback((key: UpgradeKey) => {
+    const cur = saveDataRef.current;
+    const currentLevel = cur.upgrades[key] ?? 0;
+    const cost = getUpgradeCost(key, currentLevel);
+    if (cost === null || cur.coins < cost) return;
+    const nextUpgrades = { ...cur.upgrades, [key]: currentLevel + 1 };
+    const nextSave: GameSaveData = {
+      ...cur,
+      coins: cur.coins - cost,
+      upgrades: nextUpgrades,
+    };
+    updateSaveData(nextSave, true);
+    engineRef.current?.setUpgrades(nextUpgrades);
+    engineRef.current?.playBoltOnClick('car');
+    trackAnalyticsEvent('vehicle_upgraded', { upgrade: key, level: currentLevel + 1, cost });
+  }, [updateSaveData]);
+
+  const handleClaimDailyObjective = useCallback(() => {
+    const cur = saveDataRef.current;
+    const today = getTodayKey();
+    const spec = getDailyObjectiveForDate(today);
+    if (cur.dailyObjectiveDate === today && cur.dailyObjectiveClaimed) return;
+    const progress = cur.dailyObjectiveDate === today ? cur.dailyObjectiveProgress : 0;
+    if (progress < spec.target) return;
+    updateSaveData(
+      {
+        ...cur,
+        coins: cur.coins + spec.rewardCredits,
+        dailyObjectiveDate: today,
+        dailyObjectiveClaimed: true,
+      },
+      true
+    );
+    engineRef.current?.playGarageRev();
+    trackAnalyticsEvent('daily_objective_claimed', { objective: spec.id, reward: spec.rewardCredits });
+  }, [updateSaveData]);
+
+  const handleSetTotalLaps = useCallback((laps: LapCountOption) => {
+    engineRef.current?.setTotalLaps(laps);
+    updateSaveData({ ...saveDataRef.current, totalLaps: laps }, true);
+  }, [updateSaveData]);
+
+  const handleSetDriftAssist = useCallback((enabled: boolean) => {
+    engineRef.current?.setDriftAssist(enabled);
+    updateSaveData({ ...saveDataRef.current, driftAssist: enabled }, true);
+  }, [updateSaveData]);
+
+  const handleSelectOrBuyDrone = useCallback((id: DroneId) => {
+    const cur = saveDataRef.current;
+    const unlocked = cur.unlockedDrones || ['none'];
+    if (!unlocked.includes(id)) {
+      const cost = getDroneSpec(id).cost;
+      if (cur.coins < cost) return;
+      const nextSave: GameSaveData = {
+        ...cur,
+        coins: cur.coins - cost,
+        unlockedDrones: [...unlocked, id],
+        equippedDrone: id,
+      };
+      updateSaveData(nextSave, true);
+      engineRef.current?.setEquippedDrone(id);
+      engineRef.current?.playBoltOnClick('car');
+      trackAnalyticsEvent('drone_unlocked', { drone: id, cost });
+      return;
+    }
+    updateSaveData({ ...cur, equippedDrone: id }, true);
+    engineRef.current?.setEquippedDrone(id);
+    engineRef.current?.playBoltOnClick('spoiler');
+  }, [updateSaveData]);
+
+  const handleRepairVehicle = useCallback(() => {
+    engineRef.current?.repairVehicle();
+    engineRef.current?.playBoltOnClick('rim');
+  }, []);
+
+  const handleClaimWeeklyChallenge = useCallback(() => {
+    const cur = saveDataRef.current;
+    const week = getWeekKey();
+    const spec = getWeeklyChallengeForWeek(week);
+    if (cur.weeklyChallengeKey === week && cur.weeklyChallengeClaimed) return;
+    const progress = cur.weeklyChallengeKey === week ? (cur.weeklyChallengeProgress ?? 0) : 0;
+    if (progress < spec.target) return;
+    updateSaveData(
+      {
+        ...cur,
+        coins: cur.coins + spec.rewardCredits,
+        weeklyChallengeKey: week,
+        weeklyChallengeClaimed: true,
+      },
+      true
+    );
+    engineRef.current?.playGarageRev();
+    trackAnalyticsEvent('weekly_challenge_claimed', { challenge: spec.id, reward: spec.rewardCredits });
+  }, [updateSaveData]);
 
   const handleSetLanguage = useCallback(
     (language: LanguageCode) => {
@@ -531,29 +712,39 @@ export default function App() {
     setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
+    setLastEarnedMedal('none');
+    setNewBestBadge(null);
     setGarageOpen(false);
     engineRef.current?.setGaragePreview(false);
     // Apply trial item override for this race if active
     engineRef.current?.applyCustomization(buildCustomization(saveDataRef.current));
     engineRef.current?.startRace();
+    setTelemetryContext({ gameMode: telemetry.gameMode });
     trackAnalyticsEvent('race_started', { level: telemetry.levelId, mode: telemetry.gameMode });
   }, [applyInput, buildCustomization, telemetry.gameMode, telemetry.levelId, touchControlsEnabled]);
 
   const handleNextLevel = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    const nextId = Math.min(4, telemetry.levelId + 1) as LevelId;
-    if (!saveDataRef.current.unlockedLevels.includes(nextId)) return;
+    const compatible = getLevelsForMode(telemetry.gameMode).filter((l) =>
+      saveDataRef.current.unlockedLevels.includes(l.id)
+    );
+    if (compatible.length === 0) return;
+    const idx = compatible.findIndex((l) => l.id === telemetry.levelId);
+    const next = compatible[(idx + 1) % compatible.length];
     raceFinishHandledRef.current = false;
     setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
     setRewardAdLoading(false);
-    engine.setLevel(nextId);
+    engine.setLevel(next.id, telemetry.gameMode);
     setTrackOutline(engine.getTrackOutline());
-    engine.startRace(nextId);
-  }, [telemetry.levelId]);
+    engine.startRace(next.id);
+  }, [telemetry.gameMode, telemetry.levelId]);
 
   const handleReturnToMenu = useCallback(() => {
+    if (previousPhaseRef.current === 'racing' || previousPhaseRef.current === 'paused') {
+      trackAnalyticsEvent('race_abandoned', { level: telemetry.levelId, mode: telemetry.gameMode });
+    }
     raceFinishHandledRef.current = false;
     setLeaderboardStatus('idle');
     setRewardAdClaimed(false);
@@ -570,7 +761,7 @@ export default function App() {
       underglowId: cur.equippedUnderglow,
     });
     engineRef.current?.returnToMenu();
-  }, []);
+  }, [telemetry.gameMode, telemetry.levelId]);
 
   const handleWatchRewardedAd = useCallback(async () => {
     if (rewardAdClaimed || rewardAdLoading || lastRaceCoins <= 0) return;
@@ -579,11 +770,16 @@ export default function App() {
       const watched = await requestRewardedAd('double_coins_reward', makeAdCallbacks());
       if (watched) {
         const current = saveDataRef.current;
+        const firstReward = !current.firstRewardGranted;
         const nextSave: GameSaveData = {
           ...current,
           coins: current.coins + lastRaceCoins,
+          firstRewardGranted: true,
         };
         updateSaveData(nextSave, true);
+        if (firstReward) {
+          emitTelemetryOnce('first_reward', { placement: 'double_coins_reward' });
+        }
         setRewardAdClaimed(true);
       }
     } finally {
@@ -601,10 +797,27 @@ export default function App() {
 
     const engine = new RacingEngine(container, {
       initialMuted,
+      touchDevice: touchControlsEnabled,
       onRaceFrame: createRacePerformanceSampler(),
       maxPixelRatio: Math.min(window.devicePixelRatio || 1, 1.5),
       onFirstFrame: () => {
         setFirstFrameReady(true);
+      },
+      onQualityAutoScaled: (preset) => {
+        setTelemetryContext({ graphicsPreset: preset });
+        trackAnalyticsEvent('graphics_quality_changed', { preset, source: 'auto_scale' });
+        updateSaveData({ ...saveDataRef.current, graphicsQuality: preset }, true);
+      },
+      onMilestone: (kind) => {
+        emitTelemetryOnce(kind);
+        if (kind === 'first_input') {
+          emitTelemetryOnce('first_drive');
+          setFtueHintFlags((prev) => ({ ...prev, steered: true }));
+        } else if (kind === 'first_drift') {
+          setFtueHintFlags((prev) => ({ ...prev, drifted: true }));
+        } else if (kind === 'first_nitro') {
+          setFtueHintFlags((prev) => ({ ...prev, boosted: true }));
+        }
       },
       onStarCollected: (starId: string) => {
         const current = saveDataRef.current;
@@ -633,7 +846,8 @@ export default function App() {
         setTelemetry(t);
       },
       onMinimap: (pts: MinimapRacerPoint[]) => {
-        minimapRef.current?.drawRacers(pts);
+        const trucks = engineRef.current?.getFoundryMinimapTrucks();
+        minimapRef.current?.drawRacers(pts, trucks);
       },
       onTags: (tags: ScreenTagProjection[]) => {
         for (const tag of tags) {
@@ -665,6 +879,28 @@ export default function App() {
       setFirstRunCompletedFlag(Boolean(normalized.firstRunDone));
       engine.setUserMuted(normalized.muted);
       engine.setTimeOfDay(normalized.timeOfDay || 'day');
+      engine.setControlLayout(normalized.controlLayout || 'casual');
+      engine.setSteeringSensitivity(normalized.steeringSensitivity ?? 1.0);
+      engine.setReducedShake(Boolean(normalized.reducedShake));
+      engine.setUpgrades(normalized.upgrades);
+      engine.setTotalLaps(normalized.totalLaps ?? 3);
+      engine.setDriftAssist(normalized.driftAssist ?? true);
+      engine.setEquippedDrone(normalized.equippedDrone ?? 'none');
+      if (normalized.graphicsQuality) {
+        engine.setGraphicsQuality(normalized.graphicsQuality);
+        setTelemetryContext({ graphicsPreset: normalized.graphicsQuality });
+      }
+      // Restore preferred mode and ensure starting track matches mode
+      const preferredMode: GameMode = normalized.lastMode || 'race';
+      const compatible = getLevelsForMode(preferredMode);
+      const startTrack = compatible.find((l) => normalized.unlockedLevels.includes(l.id)) ?? compatible[0];
+      if (startTrack) {
+        engine.setLevel(startTrack.id, preferredMode);
+        setTrackOutline(engine.getTrackOutline());
+      } else {
+        engine.setGameMode(preferredMode);
+      }
+      setTelemetryContext({ gameMode: preferredMode });
       engine.syncCollectedStars(normalized.collectedStarIds || []);
       engine.applyCustomization({
         carId: normalized.equippedCar || 'veloce_s7',
@@ -727,10 +963,14 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('focus', onWindowFocus);
+      const sessionSec = Math.round((Date.now() - sessionStartMsRef.current) / 1000);
+      if (sessionSec > 3) {
+        emitTelemetry('session_duration', { seconds: sessionSec });
+      }
       engine.dispose();
       engineRef.current = null;
     };
-  }, [applyInput]);
+  }, [applyInput, touchControlsEnabled, updateSaveData]);
 
   // Signal readiness only when the loaded menu is visible and interactive.
   useEffect(() => {
@@ -743,12 +983,19 @@ export default function App() {
     const previousPhase = previousPhaseRef.current;
     if (telemetry.phase === 'countdown') {
       sendLifecycleMessage('level_started', telemetry.levelId);
+    } else if (telemetry.phase === 'racing' && previousPhase !== 'racing') {
+      sendLifecycleMessage('gameplay_started', telemetry.levelId);
+      if (previousPhase === 'paused') {
+        sendLifecycleMessage('level_resumed', telemetry.levelId);
+      }
     } else if (telemetry.phase === 'paused') {
+      sendLifecycleMessage('gameplay_stopped', telemetry.levelId);
       sendLifecycleMessage('level_paused', telemetry.levelId);
     } else if (telemetry.phase === 'finished') {
+      sendLifecycleMessage('gameplay_stopped', telemetry.levelId);
       sendLifecycleMessage('level_completed', telemetry.levelId);
-    } else if (telemetry.phase === 'racing' && previousPhase === 'paused') {
-      sendLifecycleMessage('level_resumed', telemetry.levelId);
+    } else if (telemetry.phase === 'menu' && (previousPhase === 'racing' || previousPhase === 'paused')) {
+      sendLifecycleMessage('gameplay_stopped', telemetry.levelId);
     }
     previousPhaseRef.current = telemetry.phase;
   }, [telemetry.phase, telemetry.levelId]);
@@ -830,6 +1077,8 @@ export default function App() {
       telemetry.isArena ||
       telemetry.gameMode === 'time_trial' ||
       telemetry.gameMode === 'trick' ||
+      telemetry.gameMode === 'drift' ||
+      telemetry.gameMode === 'adventure' ||
       telemetry.gameMode === 'traffic' ||
       telemetry.gameMode === 'free_drive';
     const raceBonus = isSolo ? 0 : Math.max(1, 7 - telemetry.position) * 50;
@@ -853,13 +1102,81 @@ export default function App() {
     setTrialItem(null);
     engineRef.current?.setStartWithFullNitro(false);
 
+    const runDistM = Math.max(0, Math.round(telemetry.distanceM ?? 0));
+    runDistanceAccumRef.current += runDistM;
+
     const current = saveDataRef.current;
+    const todayKey = getTodayKey();
+    const dailySpec = getDailyObjectiveForDate(todayKey);
+    const prevDailyProgress = current.dailyObjectiveDate === todayKey ? current.dailyObjectiveProgress : 0;
+    const prevDailyClaimed = current.dailyObjectiveDate === todayKey ? current.dailyObjectiveClaimed : false;
+    let nextDailyProgress = prevDailyProgress;
+    if (dailySpec.id === 'near_miss') {
+      nextDailyProgress = Math.max(prevDailyProgress, telemetry.nearMissCount);
+    } else if (dailySpec.id === 'drift_m') {
+      nextDailyProgress = Math.max(prevDailyProgress, telemetry.driftDistanceM);
+    } else if (dailySpec.id === 'distance_m') {
+      nextDailyProgress = Math.max(prevDailyProgress, runDistanceAccumRef.current);
+    } else if (dailySpec.id === 'drift_score') {
+      nextDailyProgress = Math.max(prevDailyProgress, telemetry.driftScore);
+    }
+
+    const weekKey = getWeekKey();
+    const weeklySpec = getWeeklyChallengeForWeek(weekKey);
+    const prevWeeklyProgress = current.weeklyChallengeKey === weekKey ? (current.weeklyChallengeProgress ?? 0) : 0;
+    const prevWeeklyClaimed = current.weeklyChallengeKey === weekKey ? Boolean(current.weeklyChallengeClaimed) : false;
+    let nextWeeklyProgress = prevWeeklyProgress;
+    if (weeklySpec.id === 'distance_m') {
+      nextWeeklyProgress = prevWeeklyProgress + runDistM;
+    } else if (weeklySpec.id === 'drift_score') {
+      nextWeeklyProgress = prevWeeklyProgress + telemetry.driftScore;
+    } else if (weeklySpec.id === 'near_miss') {
+      nextWeeklyProgress = prevWeeklyProgress + telemetry.nearMissCount;
+    }
+
     const nextUnlockedSet = new Set<LevelId>(current.unlockedLevels);
     nextUnlockedSet.add(4);
     if (!telemetry.isArena && telemetry.levelId < 3) {
       nextUnlockedSet.add((telemetry.levelId + 1) as LevelId);
     }
     const unlockedLevels = Array.from(nextUnlockedSet).sort((a, b) => a - b) as LevelId[];
+
+    // Track Drift Challenge medal (pro drift & trick modes)
+    const earnedMedal =
+      telemetry.gameMode === 'trick' || telemetry.gameMode === 'drift'
+        ? evaluateDriftMedal(telemetry.levelId, telemetry.gameMode === 'drift' ? telemetry.driftScore : totalScore)
+        : 'none';
+    setLastEarnedMedal(earnedMedal);
+    const medalKey = String(telemetry.levelId);
+    const prevMedal = current.driftChallengeMedals?.[medalKey] ?? 'none';
+    const nextMedals = {
+      ...(current.driftChallengeMedals ?? {}),
+      [medalKey]: pickBetterMedal(prevMedal, earnedMedal),
+    };
+
+    const nextTrafficBest =
+      telemetry.gameMode === 'traffic'
+        ? Math.max(current.trafficBestDistanceM ?? 0, runDistM)
+        : current.trafficBestDistanceM ?? 0;
+
+    const nextHorizonBest =
+      telemetry.gameMode === 'adventure'
+        ? Math.max(current.horizonBestDistanceM ?? 0, runDistM)
+        : current.horizonBestDistanceM ?? 0;
+
+    let bestLabel: string | null = null;
+    if (telemetry.gameMode === 'traffic' && runDistM > (current.trafficBestDistanceM ?? 0) && runDistM >= 50) {
+      bestLabel = `New Distance Record: ${runDistM.toLocaleString()}m`;
+    } else if (
+      telemetry.gameMode === 'adventure' &&
+      runDistM > (current.horizonBestDistanceM ?? 0) &&
+      runDistM >= 100
+    ) {
+      bestLabel = `New Horizon Record: ${runDistM.toLocaleString()}m`;
+    } else if (totalScore > current.bestScore && totalScore > 0) {
+      bestLabel = 'New Personal Best Score!';
+    }
+    setNewBestBadge(bestLabel);
 
     const nextSave: GameSaveData = {
       ...current,
@@ -869,11 +1186,27 @@ export default function App() {
       bestDriftCombo: Math.max(current.bestDriftCombo, telemetry.bestDriftCombo),
       bestAirScore: Math.max(current.bestAirScore, telemetry.airScore),
       nearMissBest: Math.max(current.nearMissBest ?? 0, telemetry.nearMissCount),
+      trafficBestDistanceM: nextTrafficBest,
+      horizonBestDistanceM: nextHorizonBest,
+      driftChallengeMedals: nextMedals,
+      dailyObjectiveDate: todayKey,
+      dailyObjectiveProgress: nextDailyProgress,
+      dailyObjectiveClaimed: prevDailyClaimed,
+      weeklyChallengeKey: weekKey,
+      weeklyChallengeProgress: nextWeeklyProgress,
+      weeklyChallengeClaimed: prevWeeklyClaimed,
       firstRunDone: true,
     };
 
     updateSaveData(nextSave, true);
     setFirstRunCompletedFlag(true);
+    trackAnalyticsEvent('race_completed', {
+      level: telemetry.levelId,
+      mode: telemetry.gameMode,
+      score: totalScore,
+      distance_m: runDistM,
+      near_misses: telemetry.nearMissCount,
+    });
     trackAnalyticsEvent('race_finished', {
       level: telemetry.levelId,
       mode: telemetry.gameMode,
@@ -883,7 +1216,7 @@ export default function App() {
     void submitLeaderboardScore(totalScore).then((status) => {
       setLeaderboardStatus(status);
     });
-    requestInterstitialAd();
+    requestInterstitialAd('race_finished');
   }, [
     telemetry.phase,
     telemetry.position,
@@ -897,6 +1230,10 @@ export default function App() {
     telemetry.gameMode,
     telemetry.totalTimeMs,
     telemetry.levelId,
+    telemetry.distanceM,
+    telemetry.driftDistanceM,
+    telemetry.driftCleanRun,
+    telemetry.damageStage,
     updateSaveData,
   ]);
 
@@ -1063,14 +1400,39 @@ export default function App() {
           onDismissRevive={() => engineRef.current?.dismissReviveCard()}
           onInstantReset={() => engineRef.current?.triggerInstantReset()}
           onSelectFoundrySector={(sector) => engineRef.current?.respawnFoundrySector(sector)}
+          onSetFoundryDriftEvent={handleSetFoundryDriftEvent}
+          onSelectFoundryDriftSection={handleSelectFoundryDriftSection}
+          onShowroomPreset={(preset) => engineRef.current?.setShowroomCameraPreset(preset)}
+          onSetGraphicsQuality={handleSetGraphicsQuality}
+          onSetControlLayout={handleSetControlLayout}
+          onSetSteeringSensitivity={handleSetSteeringSensitivity}
+          onSetReducedShake={handleSetReducedShake}
+          onBuyUpgrade={handleBuyUpgrade}
+          onClaimDailyObjective={handleClaimDailyObjective}
+          onSetTotalLaps={handleSetTotalLaps}
+          onSetDriftAssist={handleSetDriftAssist}
+          onSelectOrBuyDrone={handleSelectOrBuyDrone}
+          onRepairVehicle={handleRepairVehicle}
+          onClaimWeeklyChallenge={handleClaimWeeklyChallenge}
+          ftueHintFlags={ftueHintFlags}
+          lastEarnedMedal={lastEarnedMedal}
+          newBestBadge={newBestBadge}
           onSlowMoHold={(active) => engineRef.current?.setManualSlowMo(active)}
           onWatchRewardedAd={handleWatchRewardedAd}
           onInputChange={applyInput}
         />
       ) : (
-        <div className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-slate-950 text-white">
-          <h1 className="font-display text-3xl font-bold tracking-wide">Velocity Drift Pro</h1>
-          <p className="text-sm text-slate-300">Preparing your circuits...</p>
+        <div className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-[#080B10] text-[#F0F2F5]">
+          <h1 className="vdp-wordmark text-3xl sm:text-4xl">
+            <span className="vdp-wordmark-mark" aria-hidden="true" />
+            <span>Velocity Drift Pro</span>
+          </h1>
+          <div className="w-40 h-[3px] bg-white/10 overflow-hidden">
+            <div className="h-full w-1/2 bg-[#FFBE0B]" />
+          </div>
+          <p className="text-xs font-display uppercase tracking-widest text-[#A2ACBA]">
+            Preparing circuits
+          </p>
         </div>
       )}
     </main>

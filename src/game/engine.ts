@@ -10,19 +10,27 @@ import {
   CameraMode,
   CarCustomization,
   CarId,
+  CarUpgrades,
+  ControlLayout,
+  DroneId,
   GameMode,
   GarageFocusPart,
+  GraphicsQuality,
   HudTelemetry,
   InputState,
+  LapCountOption,
   LevelId,
+  LevelTheme,
   MinimapRacerPoint,
   RacePhase,
   RacerConfig,
   ScreenTagProjection,
+  ShowroomPreset,
   TimeOfDay,
 } from '../types/racing';
 import { createProceduralTextures, ProceduralTextures } from './textures';
 import { getCarSpec, getPaintFinish } from './garage';
+import { computeUpgradeMultipliers, DEFAULT_UPGRADES } from './missions';
 import { LEVELS } from './levels';
 import { RacingTrack } from './track';
 import { createSupercar, SupercarRig } from './supercar';
@@ -30,12 +38,29 @@ import { createRosterCar } from './carRosterModels';
 import { EffectsSystem } from './particles';
 import { RacingAudioEngine } from './audio';
 import { createSkyDome } from './sky';
+import { DRIFT_EVENT_DURATION_MS, ProfessionalDriftScorer } from './driftSystem';
+import {
+  getFoundryDriftEvent,
+  type FoundryDriftEventId,
+  type FoundryDriftSectionId,
+} from './foundryDriftPark/layout';
+import {
+  computeNextCheckpointM,
+  getDroneSpec,
+  HORIZON_CHECKPOINT_INTERVAL_M,
+} from './horizonHighway';
+import {
+  buildTrafficVehicleMesh,
+  createSharedTrafficAssets,
+  type TrafficVehicleKind,
+} from './trafficModels';
 import {
   FOUNDRY_PROPS,
   FOUNDRY_SPAWNS,
   FOUNDRY_TRUCK_COUNT,
   FOUNDRY_YARD_HALF_X,
   FOUNDRY_YARD_HALF_Z,
+  queryFoundrySurface,
   resolveFoundrySolidCollisions,
   sampleFoundryTruck,
   type FoundrySector,
@@ -173,7 +198,6 @@ interface RacerState {
   padCooldown: number;
 }
 
-const TOTAL_LAPS = 3;
 const ARENA_DURATION_MS = 120000;
 const TRICK_DURATION_MS = 90000;
 const TRICK_TARGET_SCORE = 8500;
@@ -296,6 +320,14 @@ export class RacingEngine {
   private userAudioMuted = false;
   private systemAudioMuted = false;
   private maxPixelRatio = 1.5;
+  private graphicsQuality: GraphicsQuality = 'high';
+  private physicsAccumulator = 0;
+  private orbitYaw = 0.65;
+  private orbitPitch = 0.32;
+  private orbitDist = 8.5;
+  private orbitDragPointerId: number | null = null;
+  private orbitLastX = 0;
+  private orbitLastY = 0;
 
   private countdownTimer = 3.0;
   private lastCountdownBeep = 4;
@@ -306,6 +338,7 @@ export class RacingEngine {
   private driftHoldTimer = 0;
   private driftBoostTimer = 0;
   private driftDistanceM = 0;
+  private distanceDrivenM = 0;
   private airSpinAccum = 0;
   private airSpinVel = 0;
   private airSpinsAwarded = 0;
@@ -315,10 +348,46 @@ export class RacingEngine {
   private playerGroundY = 0;
   private nearMissCount = 0;
   private nearMissScore = 0;
+  private steeringSensitivity = 1.0;
+  private reducedShake = false;
+  private controlLayout: ControlLayout = 'casual';
+  private touchAutoAccelEnabled = false;
+  private upgrades: CarUpgrades = { ...DEFAULT_UPGRADES };
+  private autoScaleWindowSec = 0;
+  private autoScaleFrames = 0;
+  private autoScaledQuality = false;
+  private autoScaleAppliedOnce = false;
+  private firstInputFired = false;
+  private firstDriftFired = false;
+  private firstNearMissFired = false;
+  private firstNitroFired = false;
   private damageStage: 0 | 1 | 2 | 3 = 0;
+  private maxDamageStage = 3;
+  private passiveNitroRegen = 0;
   private reviveUsed = false;
   private showReviveCard = false;
   private damageSmokeAccum = 0;
+  private totalLaps: LapCountOption = 3;
+  private readonly driftScorer = new ProfessionalDriftScorer();
+  private driftAssist = true;
+  private foundryDriftEventId: FoundryDriftEventId = 'foundry_grand_prix';
+  private foundryDriftSection: FoundryDriftSectionId = 'outer';
+  private driftSnap = {
+    slipDeg: 0,
+    activePoints: 0,
+    transitions: 0,
+    clipHits: 0,
+    zoneValid: false,
+    cleanRun: true,
+  };
+  private lastWallHitMs = -10000;
+  private equippedDrone: DroneId = 'none';
+  private droneMesh: THREE.Group | null = null;
+  private droneDisposables: Array<{ dispose: () => void }> = [];
+  private horizonRegionName = 'Urban Outskirts';
+  private horizonCheckpointM = HORIZON_CHECKPOINT_INTERVAL_M;
+  private lastHorizonCheckpointM = 0;
+  private finishLocked = false;
   private collectedStarIds = new Set<string>();
   private trafficCars: TrafficCar[] = [];
   private trafficGroup = new THREE.Group();
@@ -401,6 +470,8 @@ export class RacingEngine {
   private onFirstFrame?: () => void;
   private onRaceFrame?: (timestamp: number, active: boolean) => void;
   private onStarCollected?: (starId: string) => void;
+  private onQualityAutoScaled?: (preset: GraphicsQuality) => void;
+  private onMilestone?: (kind: 'first_input' | 'first_drift' | 'first_near_miss' | 'first_nitro') => void;
   private lastBumpSoundMs = -Infinity;
 
   constructor(
@@ -412,6 +483,9 @@ export class RacingEngine {
       onFirstFrame?: () => void;
       onRaceFrame?: (timestamp: number, active: boolean) => void;
       onStarCollected?: (starId: string) => void;
+      onQualityAutoScaled?: (preset: GraphicsQuality) => void;
+      onMilestone?: (kind: 'first_input' | 'first_drift' | 'first_near_miss' | 'first_nitro') => void;
+      touchDevice?: boolean;
       initialMuted?: boolean;
       maxPixelRatio?: number;
     }
@@ -423,6 +497,9 @@ export class RacingEngine {
     this.onFirstFrame = callbacks.onFirstFrame;
     this.onRaceFrame = callbacks.onRaceFrame;
     this.onStarCollected = callbacks.onStarCollected;
+    this.onQualityAutoScaled = callbacks.onQualityAutoScaled;
+    this.onMilestone = callbacks.onMilestone;
+    this.touchAutoAccelEnabled = Boolean(callbacks.touchDevice);
     this.maxPixelRatio = Math.min(callbacks.maxPixelRatio ?? 1.5, 1.5);
     if (callbacks.initialMuted !== undefined) {
       this.systemAudioMuted = callbacks.initialMuted;
@@ -1191,7 +1268,10 @@ export class RacingEngine {
 
     const soloMode =
       this.track.isArena ||
+      this.track.isAdventure ||
       this.gameMode === 'time_trial' ||
+      this.gameMode === 'drift' ||
+      this.gameMode === 'adventure' ||
       this.gameMode === 'trick' ||
       this.gameMode === 'traffic' ||
       this.gameMode === 'free_drive';
@@ -1258,15 +1338,36 @@ export class RacingEngine {
   }
 
   private handleGaragePointerDown = (e: PointerEvent): void => {
-    if (this.phase !== 'menu' || !this.garagePreviewActive) return;
-    if (this.garageDragPointerId !== null) return;
-    this.garageDragPointerId = e.pointerId;
-    this.garageLastPointerX = e.clientX;
-    this.garageLastPointerY = e.clientY;
-    this.garageAutoSpinPausedUntil = performance.now() + 3400;
+    if (this.phase === 'menu' && this.garagePreviewActive) {
+      if (this.garageDragPointerId !== null) return;
+      this.garageDragPointerId = e.pointerId;
+      this.garageLastPointerX = e.clientX;
+      this.garageLastPointerY = e.clientY;
+      this.garageAutoSpinPausedUntil = performance.now() + 3400;
+      return;
+    }
+    if (this.cameraMode === 'orbit' && this.phase === 'racing') {
+      if (this.orbitDragPointerId !== null) return;
+      this.orbitDragPointerId = e.pointerId;
+      this.orbitLastX = e.clientX;
+      this.orbitLastY = e.clientY;
+    }
   };
 
   private handleGaragePointerMove = (e: PointerEvent): void => {
+    if (this.orbitDragPointerId === e.pointerId) {
+      if (this.cameraMode !== 'orbit' || this.phase !== 'racing') {
+        this.orbitDragPointerId = null;
+        return;
+      }
+      const dx = e.clientX - this.orbitLastX;
+      const dy = e.clientY - this.orbitLastY;
+      this.orbitLastX = e.clientX;
+      this.orbitLastY = e.clientY;
+      this.orbitYaw -= dx * 0.008;
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.006, 0.08, 1.15);
+      return;
+    }
     if (this.garageDragPointerId !== e.pointerId) return;
     if (this.phase !== 'menu' || !this.garagePreviewActive) {
       this.garageDragPointerId = null;
@@ -1278,7 +1379,7 @@ export class RacingEngine {
     this.garageLastPointerY = e.clientY;
 
     this.garageTargetYaw -= dx * 0.0095;
-    this.garageTargetPitch = THREE.MathUtils.clamp(this.garageTargetPitch + dy * 0.0055, 0.07, 0.68);
+    this.garageTargetPitch = THREE.MathUtils.clamp(this.garageTargetPitch + dy * 0.0055, 0.07, 1.38);
     this.garageAutoSpinPausedUntil = performance.now() + 3400;
   };
 
@@ -1286,9 +1387,12 @@ export class RacingEngine {
     if (this.garageDragPointerId === e.pointerId) {
       this.garageDragPointerId = null;
     }
+    if (this.orbitDragPointerId === e.pointerId) {
+      this.orbitDragPointerId = null;
+    }
   };
 
-  private getGoldenHourPalette(theme: 'coastal' | 'canyon' | 'alpine' | 'arena') {
+  private getGoldenHourPalette(theme: LevelTheme) {
     if (theme === 'arena') {
       return {
         zenithHex: 0x4573a6,
@@ -1298,6 +1402,62 @@ export class RacingEngine {
         sunHex: 0xffd7a4,
         hemiSkyHex: 0x8fc3ff,
         hemiGroundHex: 0x454a54,
+      };
+    }
+    if (theme === 'drift_foundry') {
+      // Natural overcast daylight — matte industrial atmosphere with soft contrast
+      return {
+        zenithHex: 0x8f9aa6,
+        horizonHex: 0xc9cfd6,
+        fogHex: 0xc4cad0,
+        fogDensity: 0.0014,
+        sunHex: 0xebeef2,
+        hemiSkyHex: 0xbac3cd,
+        hemiGroundHex: 0x5c6064,
+      };
+    }
+    if (theme === 'neon_docks') {
+      return {
+        zenithHex: 0x162447,
+        horizonHex: 0x354d75,
+        fogHex: 0x20314f,
+        fogDensity: 0.0021,
+        sunHex: 0x7dd3fc,
+        hemiSkyHex: 0x38bdf8,
+        hemiGroundHex: 0x1e293b,
+      };
+    }
+    if (theme === 'serpent') {
+      return {
+        zenithHex: 0x4b79ab,
+        horizonHex: 0xdde6ee,
+        fogHex: 0xcfdbe5,
+        fogDensity: 0.0026,
+        sunHex: 0xffe9c7,
+        hemiSkyHex: 0x99c2e8,
+        hemiGroundHex: 0x4f5a4f,
+      };
+    }
+    if (theme === 'desert_drift') {
+      return {
+        zenithHex: 0x7a93b8,
+        horizonHex: 0xebd1b0,
+        fogHex: 0xdec29d,
+        fogDensity: 0.0022,
+        sunHex: 0xffd9a0,
+        hemiSkyHex: 0xb8cfe8,
+        hemiGroundHex: 0x806346,
+      };
+    }
+    if (theme === 'horizon') {
+      return {
+        zenithHex: 0x5592cf,
+        horizonHex: 0xd5e6f5,
+        fogHex: 0xbdd8f0,
+        fogDensity: 0.0022,
+        sunHex: 0xfff1d6,
+        hemiSkyHex: 0xa7d8ff,
+        hemiGroundHex: 0x4b5563,
       };
     }
     if (theme === 'canyon') {
@@ -1495,14 +1655,105 @@ export class RacingEngine {
       nextRig.setCockpitMode(this.cameraMode === 'cockpit');
     }
 
-    player.config.topSpeedKmh = carSpec.topSpeedKmh;
-    player.config.accelMultiplier = carSpec.accelMultiplier;
-    this.playerDriftGripMult = carSpec.driftGripMultiplier;
-    this.playerNitroDrainMult = carSpec.nitroDrainMultiplier;
+    const mults = computeUpgradeMultipliers(this.upgrades);
+    player.config.topSpeedKmh = carSpec.topSpeedKmh * mults.topSpeedMult;
+    player.config.accelMultiplier = carSpec.accelMultiplier * mults.accelMult;
+    this.playerDriftGripMult = carSpec.driftGripMultiplier * mults.gripMult;
+    this.playerNitroDrainMult = carSpec.nitroDrainMultiplier * mults.nitroDrainMult;
+    this.maxDamageStage = mults.maxDamageStage;
+    this.passiveNitroRegen = mults.passiveNitroRegen;
 
     player.rig.setCustomization(customization);
     const paint = getPaintFinish(customization.paintId);
     player.config.colorHex = paint.swatchHex;
+  }
+
+  public setUpgrades(upgrades: CarUpgrades): void {
+    this.upgrades = { ...upgrades };
+    const player = this.racers[0];
+    if (!player) return;
+    const carSpec = getCarSpec(this.activePlayerCarId);
+    const mults = computeUpgradeMultipliers(this.upgrades);
+    player.config.topSpeedKmh = carSpec.topSpeedKmh * mults.topSpeedMult;
+    player.config.accelMultiplier = carSpec.accelMultiplier * mults.accelMult;
+    this.playerDriftGripMult = carSpec.driftGripMultiplier * mults.gripMult;
+    this.playerNitroDrainMult = carSpec.nitroDrainMultiplier * mults.nitroDrainMult;
+    this.maxDamageStage = mults.maxDamageStage;
+    this.passiveNitroRegen = mults.passiveNitroRegen;
+  }
+
+  public setTotalLaps(laps: LapCountOption): void {
+    this.totalLaps = laps === 1 || laps === 5 ? laps : 3;
+    this.emitHudSnapshot();
+  }
+
+  public setDriftAssist(enabled: boolean): void {
+    this.driftAssist = Boolean(enabled);
+    this.emitHudSnapshot();
+  }
+
+  public setEquippedDrone(droneId: DroneId): void {
+    this.equippedDrone = droneId;
+    this.rebuildDroneMesh();
+    this.emitHudSnapshot();
+  }
+
+  public repairVehicle(): void {
+    this.damageStage = 0;
+    this.showReviveCard = false;
+    const player = this.racers[0];
+    if (player) {
+      player.invulnTimer = Math.max(player.invulnTimer, 1.0);
+    }
+    this.audio.playBeep(true);
+    this.showStuntBanner('VEHICLE REPAIRED', 1.2);
+    this.emitHudSnapshot();
+  }
+
+  private rebuildDroneMesh(): void {
+    if (this.droneMesh) {
+      this.scene.remove(this.droneMesh);
+      this.droneMesh = null;
+    }
+    for (const d of this.droneDisposables) d.dispose();
+    this.droneDisposables = [];
+
+    if (this.equippedDrone === 'none') return;
+    const spec = getDroneSpec(this.equippedDrone);
+    const group = new THREE.Group();
+    const coreGeo = new THREE.OctahedronGeometry(0.32, 0);
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      metalness: 0.72,
+      roughness: 0.25,
+    });
+    const ringGeo = new THREE.TorusGeometry(0.46, 0.055, 8, 24);
+    ringGeo.rotateX(Math.PI / 2);
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: spec.colorHex,
+      emissive: spec.colorHex,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+    });
+    const core = new THREE.Mesh(coreGeo, coreMat);
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    group.add(core, ring);
+    group.visible = this.track.isAdventure && !this.garagePreviewActive;
+    this.scene.add(group);
+    this.droneMesh = group;
+    this.droneDisposables.push(coreGeo, coreMat, ringGeo, ringMat);
+  }
+
+  public setSteeringSensitivity(value: number): void {
+    this.steeringSensitivity = THREE.MathUtils.clamp(Number.isFinite(value) ? value : 1.0, 0.6, 1.5);
+  }
+
+  public setReducedShake(enabled: boolean): void {
+    this.reducedShake = Boolean(enabled);
+  }
+
+  public setControlLayout(layout: ControlLayout): void {
+    this.controlLayout = layout === 'advanced' ? 'advanced' : 'casual';
   }
 
   public setGaragePreview(active: boolean): void {
@@ -1561,16 +1812,110 @@ export class RacingEngine {
     }
   }
 
+  /**
+   * Automatic bounding-box camera framing for all Showroom inspection angles
+   * (3/4, Front, Rear, Side, Top) so every vehicle silhouette remains fully visible.
+   */
+  public setShowroomCameraPreset(preset: ShowroomPreset): void {
+    this.garageAutoSpinPausedUntil = performance.now() + 8000;
+    const player = this.racers[0];
+    const isPortrait = this.camera.aspect < 1.15;
+    let radius = 2.65;
+    if (player) {
+      const box = new THREE.Box3().setFromObject(player.rig.bodyGroup);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      radius = Math.max(2.1, Math.hypot(size.x, size.y, size.z) * 0.52);
+    }
+    const baseDist = radius * (isPortrait ? 2.85 : 2.35);
+    this.garageTargetLookRight = 0;
+    this.garageTargetLookY = isPortrait ? 0.42 : 0.58;
+
+    if (preset === 'front') {
+      this.garageTargetYaw = 0.0;
+      this.garageTargetPitch = 0.14;
+      this.garageTargetDist = baseDist * 0.92;
+    } else if (preset === 'rear') {
+      this.garageTargetYaw = Math.PI;
+      this.garageTargetPitch = 0.18;
+      this.garageTargetDist = baseDist * 0.96;
+    } else if (preset === 'side') {
+      this.garageTargetYaw = Math.PI * 0.5;
+      this.garageTargetPitch = 0.1;
+      this.garageTargetDist = baseDist * 1.04;
+    } else if (preset === 'top') {
+      this.garageTargetYaw = 0.0;
+      this.garageTargetPitch = 1.32;
+      this.garageTargetDist = baseDist * 1.24;
+      this.garageTargetLookY = 0.2;
+    } else {
+      this.garageTargetYaw = 0.58;
+      this.garageTargetPitch = 0.24;
+      this.garageTargetDist = baseDist * 1.02;
+    }
+  }
+
+  public setGraphicsQuality(preset: GraphicsQuality): void {
+    this.graphicsQuality = preset;
+    const dpr = window.devicePixelRatio || 1;
+    if (preset === 'low') {
+      this.maxPixelRatio = 1.0;
+      this.renderer.shadowMap.enabled = false;
+      if (this.bloomPass) this.bloomPass.enabled = false;
+    } else if (preset === 'medium') {
+      this.maxPixelRatio = 1.25;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.sunLight.shadow.mapSize.set(1024, 1024);
+      if (this.bloomPass) {
+        this.bloomPass.enabled = false;
+      }
+    } else if (preset === 'high') {
+      this.maxPixelRatio = 1.6;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.sunLight.shadow.mapSize.set(2048, 2048);
+      if (this.bloomPass) {
+        this.bloomPass.enabled = !this.isSoftwareGl;
+        this.bloomPass.strength = 0.20;
+      }
+    } else {
+      this.maxPixelRatio = Math.min(2.0, dpr);
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.sunLight.shadow.mapSize.set(2048, 2048);
+      if (this.bloomPass) {
+        this.bloomPass.enabled = !this.isSoftwareGl;
+        this.bloomPass.strength = 0.24;
+      }
+    }
+    this.sunLight.shadow.map?.dispose();
+    this.sunLight.shadow.map = null;
+    this.handleResize();
+    this.emitHudSnapshot();
+  }
+
+  public getFoundryMinimapTrucks(): Array<{ x: number; z: number; yaw: number }> {
+    if (!this.track.isArena) return [];
+    const list: Array<{ x: number; z: number; yaw: number }> = [];
+    for (let i = 0; i < FOUNDRY_TRUCK_COUNT; i++) {
+      list.push(sampleFoundryTruck(i, this.stuntElapsed));
+    }
+    return list;
+  }
+
   public finishStuntSession(): void {
     this.finishCurrentRun();
   }
 
   public finishCurrentRun(): void {
-    if (this.phase !== 'racing') return;
+    if (this.finishLocked || this.phase !== 'racing') return;
+    this.finishLocked = true;
     this.showReviveCard = false;
     this.manualSlowMo = false;
     this.slowMoPunchTimer = 0;
     this.phase = 'finished';
+    if (this.gameMode === 'drift') {
+      const { total } = this.driftScorer.finalizeWithCleanBonus();
+      this.racers[0].driftScore = total;
+    }
     this.racers[0].finishTimeMs = this.raceElapsedMs;
     this.audio.playBeep(true);
     this.emitHudSnapshot();
@@ -1585,11 +1930,27 @@ export class RacingEngine {
 
   public setGameMode(mode: GameMode): void {
     if (this.gameMode === mode) return;
+    const prevWasTrick = this.gameMode === 'trick';
+    const nextIsTrick = mode === 'trick';
     this.gameMode = mode;
-    if (this.phase === 'menu') {
+    const isCircuit = this.currentLevelId === 1 || this.currentLevelId === 2 || this.currentLevelId === 3;
+    if (isCircuit && prevWasTrick !== nextIsTrick) {
+      this.rebuildTrackForCurrentMode();
+    } else if (this.phase === 'menu') {
       this.resetGridPositions();
     }
     this.emitHudSnapshot();
+  }
+
+  private rebuildTrackForCurrentMode(): void {
+    this.scene.remove(this.track.group);
+    this.track.dispose();
+    this.track = new RacingTrack(this.currentLevelId, this.textures, this.gameMode);
+    this.track.applyCollectedStars(this.collectedStarIds);
+    this.scene.add(this.track.group);
+    this.applyTimeOfDayLighting();
+    this.resetGridPositions();
+    this.updateProjections();
   }
 
   public setStartWithFullNitro(enabled: boolean): void {
@@ -1680,8 +2041,55 @@ export class RacingEngine {
     this.emitHudSnapshot();
   }
 
+  public setFoundryDriftEvent(eventId: FoundryDriftEventId): void {
+    this.foundryDriftEventId = eventId;
+    const spec = getFoundryDriftEvent(eventId);
+    this.foundryDriftSection = spec.spawnSection;
+    if (this.track.foundryDriftLayout && this.phase === 'menu') {
+      this.resetGridPositions();
+    }
+    this.emitHudSnapshot();
+  }
+
+  public respawnFoundryDriftSection(section: FoundryDriftSectionId): void {
+    const layout = this.track.foundryDriftLayout;
+    if (!layout) return;
+    const player = this.racers[0];
+    const pose = layout.getRespawnPose(section);
+    this.foundryDriftSection = section;
+    player.x = pose.x;
+    player.y = pose.y;
+    player.z = pose.z;
+    player.heading = pose.heading;
+    player.speed = 0;
+    player.vy = 0;
+    player.driftAngle = 0;
+    player.isDrifting = false;
+    player.pitchTilt = 0;
+    player.rollTilt = 0;
+    player.isAirborne = false;
+    player.wasOnRamp = false;
+    player.isOffTrack = false;
+    player.respawnTimer = 0;
+    player.invulnTimer = 1.0;
+    player.prevSkidValid = false;
+    this.suspY = 0;
+    this.suspVy = 0;
+    this.hitStopTimer = 0;
+    this.camLookAheadX = 0;
+    this.camLookAheadY = 0;
+    this.camLookAheadZ = 0;
+    this.syncCarTransform(player, 0);
+    this.showStuntBanner(pose.label.toUpperCase(), 1.0);
+    this.emitHudSnapshot();
+  }
+
   public triggerInstantReset(): void {
     if (this.phase !== 'racing') return;
+    if (this.track.foundryDriftLayout) {
+      this.respawnFoundryDriftSection(this.foundryDriftSection);
+      return;
+    }
     if (this.track.isArena) {
       this.respawnFoundrySector(this.foundrySector);
       return;
@@ -1838,66 +2246,36 @@ export class RacingEngine {
 
   private spawnTraffic(): void {
     this.clearTraffic();
-    const needsTraffic = this.gameMode === 'traffic' || this.gameMode === 'free_drive';
-    if (!needsTraffic) return;
+    const needsTraffic =
+      this.gameMode === 'traffic' ||
+      this.gameMode === 'free_drive' ||
+      this.gameMode === 'adventure' ||
+      this.track.isAdventure;
+    if (!needsTraffic || this.gameMode === 'drift') return;
 
-    const count = this.gameMode === 'free_drive' ? 8 : 13;
-    const bodyGeo = new THREE.BoxGeometry(1.92, 0.72, 4.15);
-    const cabinGeo = new THREE.BoxGeometry(1.62, 0.54, 2.05);
-    const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 10);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const lampGeo = new THREE.BoxGeometry(0.36, 0.14, 0.08);
-    const headMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0xe0f2fe,
-      emissiveIntensity: this.timeOfDay === 'night' ? 3.0 : 1.1,
-    });
-    const tailMat = new THREE.MeshStandardMaterial({
-      color: 0xff2222,
-      emissive: 0xff1111,
-      emissiveIntensity: this.timeOfDay === 'night' ? 2.8 : 1.2,
-    });
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.8 });
-    this.trafficDisposables.push(bodyGeo, cabinGeo, wheelGeo, lampGeo, headMat, tailMat, wheelMat, glassMat);
+    const count = this.track.isAdventure ? 10 : this.gameMode === 'free_drive' ? 8 : 13;
+    const assets = createSharedTrafficAssets(this.timeOfDay === 'night');
+    this.trafficDisposables.push(...assets.disposables);
 
+    const kinds: TrafficVehicleKind[] = ['sedan', 'suv', 'van', 'box_truck', 'pickup'];
     const palette = [0xe2e8f0, 0x94a3b8, 0x3b82f6, 0xef4444, 0x10b981, 0xf59e0b, 0x475569, 0xdbeafe];
     const N = this.track.samples.length;
     const sf = this.track.startFinishSampleIdx;
 
     for (let i = 0; i < count; i++) {
-      const carGroup = new THREE.Group();
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: palette[i % palette.length],
-        roughness: 0.38,
-        metalness: 0.45,
-      });
-      this.trafficDisposables.push(bodyMat);
+      const kind = kinds[i % kinds.length];
+      const built = buildTrafficVehicleMesh(kind, palette[i % palette.length], assets);
+      const carGroup = built.group;
+      this.trafficDisposables.push(...built.disposables);
 
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.y = 0.68;
-      carGroup.add(body);
-      const cabin = new THREE.Mesh(cabinGeo, glassMat);
-      cabin.position.set(0, 1.24, -0.15);
-      carGroup.add(cabin);
-
-      for (const [wx, wz] of [[-0.95, 1.25], [0.95, 1.25], [-0.95, -1.25], [0.95, -1.25]]) {
-        const w = new THREE.Mesh(wheelGeo, wheelMat);
-        w.position.set(wx, 0.32, wz);
-        carGroup.add(w);
-      }
-      for (const side of [-0.66, 0.66]) {
-        const hl = new THREE.Mesh(lampGeo, headMat);
-        hl.position.set(side, 0.72, 2.08);
-        carGroup.add(hl);
-        const tl = new THREE.Mesh(lampGeo, tailMat);
-        tl.position.set(side, 0.74, -2.08);
-        carGroup.add(tl);
-      }
-
-      const dir: 1 | -1 = i % 3 === 0 ? -1 : 1;
-      const laneOffset = dir === 1 ? Math.min(3.4, this.track.roadHalfWidth * 0.44) : -Math.min(3.4, this.track.roadHalfWidth * 0.44);
-      const speed = 15 + (i % 5) * 3.8;
+      const dir: 1 | -1 = this.track.isAdventure ? 1 : i % 3 === 0 ? -1 : 1;
+      const laneOptions = [-7.6, -2.5, 2.5, 7.6];
+      const laneOffset = this.track.isAdventure
+        ? laneOptions[i % laneOptions.length]
+        : dir === 1
+          ? Math.min(3.4, this.track.roadHalfWidth * 0.44)
+          : -Math.min(3.4, this.track.roadHalfWidth * 0.44);
+      const speed = kind === 'box_truck' ? 14 + (i % 3) * 2.5 : 16 + (i % 5) * 3.6;
       const sampleIdx = (sf + 28 + Math.floor((i / count) * (N - 50))) % N;
       const arenaAngle = (i / count) * Math.PI * 2;
       const arenaRadius = 72 + (i % 2) * 34;
@@ -1906,7 +2284,12 @@ export class RacingEngine {
       let y = 0;
       let z = 0;
       let heading = 0;
-      if (this.track.isArena) {
+      if (this.track.isAdventure) {
+        x = laneOffset;
+        y = 0;
+        z = -55 - i * 42;
+        heading = Math.PI;
+      } else if (this.track.isArena) {
         x = Math.cos(arenaAngle) * arenaRadius;
         z = Math.sin(arenaAngle) * arenaRadius;
         heading = Math.atan2(-Math.sin(arenaAngle), Math.cos(arenaAngle));
@@ -1950,7 +2333,18 @@ export class RacingEngine {
       const tc = this.trafficCars[i];
       if (tc.hitCooldown > 0) tc.hitCooldown = Math.max(0, tc.hitCooldown - dt);
 
-      if (this.track.isArena) {
+      if (this.track.isAdventure) {
+        tc.z -= tc.speed * dt;
+        // Recycle traffic cleanly ahead of the player on endless Horizon Highway
+        if (tc.z > player.z + 45) {
+          tc.z = player.z - 340 - (i % 4) * 32;
+          const lanes = [-7.6, -2.5, 2.5, 7.6];
+          tc.laneOffset = lanes[(i + Math.floor(-player.z * 0.05)) % lanes.length];
+          tc.x = tc.laneOffset;
+          tc.nearMissAwarded = false;
+        }
+        tc.heading = Math.PI;
+      } else if (this.track.isArena) {
         tc.arenaAngle += (tc.speed / tc.arenaRadius) * dt * tc.dir;
         tc.x = Math.cos(tc.arenaAngle) * tc.arenaRadius;
         tc.z = Math.sin(tc.arenaAngle) * tc.arenaRadius;
@@ -1996,10 +2390,11 @@ export class RacingEngine {
       }
 
       // High-speed Near-Miss detection!
+      const nearMissRadius = this.track.isAdventure && this.equippedDrone === 'magnet' ? 5.2 : 4.4;
       if (
         !tc.nearMissAwarded &&
         dist >= 2.25 &&
-        dist < 4.4 &&
+        dist < nearMissRadius &&
         playerSpeedKmh > 100 &&
         tc.hitCooldown <= 0
       ) {
@@ -2007,6 +2402,10 @@ export class RacingEngine {
         if (Math.abs(fwdDot) < 2.6) {
           tc.nearMissAwarded = true;
           this.nearMissCount++;
+          if (!this.firstNearMissFired) {
+            this.firstNearMissFired = true;
+            this.onMilestone?.('first_near_miss');
+          }
           player.currentCombo = Math.min(MAX_COMBO, player.currentCombo + 1);
           player.bestDriftCombo = Math.max(player.bestDriftCombo, player.currentCombo);
           player.comboDecayTimer = COMBO_DECAY_SECONDS;
@@ -2030,22 +2429,13 @@ export class RacingEngine {
   }
 
   private applyDamageHit(): void {
-    if (this.gameMode !== 'traffic' && !this.track.isArena) return;
-    this.damageStage = Math.min(3, this.damageStage + 1) as 0 | 1 | 2 | 3;
-    if (this.damageStage === 1) {
-      this.showStuntBanner('SCRAPED!', 1.2);
-    } else if (this.damageStage === 2) {
-      this.showStuntBanner('ENGINE DAMAGE!', 1.8);
-      if (!this.reviveUsed) {
-        this.showReviveCard = true;
-      }
-    } else if (this.damageStage >= 3) {
-      this.showStuntBanner('WIPEOUT!', 2.2);
-      if (!this.reviveUsed) {
-        this.showReviveCard = true;
-      } else {
-        this.finishCurrentRun();
-      }
+    if (this.gameMode !== 'traffic' && this.gameMode !== 'adventure' && !this.track.isArena) return;
+    // Non-blocking compact HUD damage indicator: never interrupt active driving with a center popup!
+    const next = Math.min(this.maxDamageStage, this.damageStage + 1);
+    this.damageStage = Math.min(3, next) as 0 | 1 | 2 | 3;
+    this.showReviveCard = false;
+    if (next >= this.maxDamageStage) {
+      this.showStuntBanner('HEAVY DAMAGE · REPAIR IN PAUSE', 2.0);
     }
     this.emitHudSnapshot();
   }
@@ -2057,12 +2447,14 @@ export class RacingEngine {
 
   public getTrackOutline(): {
     points: Array<{ x: number; z: number }>;
+    extraPaths?: Array<Array<{ x: number; z: number }>>;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
     finishLine: { x: number; z: number; heading: number };
   } {
     const sf = this.track.getSampleByIndex(this.track.startFinishSampleIdx);
     return {
       points: this.track.minimapPoints,
+      extraPaths: this.track.foundryDriftLayout?.getMinimapPaths(),
       bounds: this.track.bounds,
       finishLine: { x: sf.point.x, z: sf.point.z, heading: sf.heading },
     };
@@ -2072,7 +2464,55 @@ export class RacingEngine {
     const totalSamples = this.track.samples.length;
     const sfIdx = this.track.startFinishSampleIdx;
 
-    if (this.track.isArena) {
+    if (this.track.isAdventure) {
+      this.horizonRegionName = 'Urban Outskirts';
+      this.horizonCheckpointM = HORIZON_CHECKPOINT_INTERVAL_M;
+      this.lastHorizonCheckpointM = 0;
+      this.track.updateHorizon(0);
+      this.racers.forEach((r, idx) => {
+        r.sampleIdx = 0;
+        r.x = 0;
+        r.z = 0;
+        r.y = 0;
+        r.vy = 0;
+        r.heading = Math.PI; // forward along -Z
+        r.speed = 0;
+        r.steerAngle = 0;
+        r.steerHoldTime = 0;
+        r.driftAngle = 0;
+        r.isDrifting = false;
+        r.driftScore = 0;
+        r.nitro = 100;
+        r.isBoosting = false;
+        r.isOffTrack = false;
+        r.respawnTimer = 0;
+        r.invulnTimer = 0;
+        r.lap = 1;
+        r.lapProgress = 0;
+        r.passedMidpoint = false;
+        r.totalProgress = 1;
+        r.rank = 1;
+        r.lapStartTimeMs = 0;
+        r.bestLapMs = null;
+        r.finishTimeMs = null;
+        r.pitchTilt = 0;
+        r.rollTilt = 0;
+        r.prevSkidValid = false;
+        r.isAirborne = false;
+        r.wasOnRamp = false;
+        r.lastRampSlope = 0;
+        r.airTime = 0;
+        r.airScore = 0;
+        r.bestDriftCombo = 0;
+        r.currentCombo = 1;
+        r.comboDecayTimer = 0;
+        r.ringsCollected = 0;
+        r.padBoostTimer = 0;
+        r.padCooldown = 0;
+        r.rig.root.visible = idx === 0;
+        this.syncCarTransform(r, 0);
+      });
+    } else if (this.track.isArena) {
       const yardSpawn = FOUNDRY_SPAWNS.yard;
       this.foundrySector = 'yard';
       this.foundryBrokenProps.clear();
@@ -2125,6 +2565,53 @@ export class RacingEngine {
         r.padBoostTimer = 0;
         r.padCooldown = 0;
         r.rig.root.visible = idx === 0; // solo open stunt playground
+        this.syncCarTransform(r, 0);
+      });
+    } else if (this.track.foundryDriftLayout) {
+      const eventSpec = getFoundryDriftEvent(this.foundryDriftEventId);
+      const pose = this.track.foundryDriftLayout.getRespawnPose(eventSpec.spawnSection);
+      this.foundryDriftSection = eventSpec.spawnSection;
+      this.racers.forEach((r, idx) => {
+        r.sampleIdx = 0;
+        r.x = pose.x;
+        r.y = pose.y;
+        r.z = pose.z;
+        r.heading = pose.heading;
+        r.vy = 0;
+        r.speed = 0;
+        r.steerAngle = 0;
+        r.steerHoldTime = 0;
+        r.driftAngle = 0;
+        r.isDrifting = false;
+        r.driftScore = 0;
+        r.nitro = 100;
+        r.isBoosting = false;
+        r.isOffTrack = false;
+        r.respawnTimer = 0;
+        r.invulnTimer = 0;
+        r.lap = 1;
+        r.lapProgress = 0;
+        r.passedMidpoint = false;
+        r.totalProgress = 1;
+        r.rank = 1;
+        r.lapStartTimeMs = 0;
+        r.bestLapMs = null;
+        r.finishTimeMs = null;
+        r.pitchTilt = 0;
+        r.rollTilt = 0;
+        r.prevSkidValid = false;
+        r.isAirborne = false;
+        r.wasOnRamp = false;
+        r.lastRampSlope = 0;
+        r.airTime = 0;
+        r.airScore = 0;
+        r.bestDriftCombo = 0;
+        r.currentCombo = 1;
+        r.comboDecayTimer = 0;
+        r.ringsCollected = 0;
+        r.padBoostTimer = 0;
+        r.padCooldown = 0;
+        r.rig.root.visible = idx === 0;
         this.syncCarTransform(r, 0);
       });
     } else {
@@ -2201,6 +2688,7 @@ export class RacingEngine {
     this.driftHoldTimer = 0;
     this.driftBoostTimer = 0;
     this.driftDistanceM = 0;
+    this.distanceDrivenM = 0;
     this.airSpinAccum = 0;
     this.airSpinVel = 0;
     this.airSpinsAwarded = 0;
@@ -2218,6 +2706,16 @@ export class RacingEngine {
     this.damageStage = 0;
     this.reviveUsed = false;
     this.showReviveCard = false;
+    this.finishLocked = false;
+    this.driftScorer.reset();
+    this.driftSnap = {
+      slipDeg: 0,
+      activePoints: 0,
+      transitions: 0,
+      clipHits: 0,
+      zoneValid: false,
+      cleanRun: true,
+    };
 
     this.garagePreviewActive = false;
     this.garageDragPointerId = null;
@@ -2225,13 +2723,19 @@ export class RacingEngine {
 
     const soloMode =
       this.track.isArena ||
+      this.track.isAdventure ||
       this.gameMode === 'time_trial' ||
+      this.gameMode === 'drift' ||
+      this.gameMode === 'adventure' ||
       this.gameMode === 'trick' ||
       this.gameMode === 'traffic' ||
       this.gameMode === 'free_drive';
     this.racers.forEach((r, idx) => {
       r.rig.root.visible = idx === 0 || !soloMode;
     });
+    if (this.droneMesh) {
+      this.droneMesh.visible = this.track.isAdventure && !this.garagePreviewActive;
+    }
 
     const player = this.racers[0];
     if (this.startWithFullNitro) {
@@ -2246,8 +2750,12 @@ export class RacingEngine {
     this.spawnTraffic();
   }
 
-  public setLevel(levelId: LevelId): void {
-    if (this.currentLevelId === levelId && this.track) {
+  public setLevel(levelId: LevelId, modeOverride?: GameMode): void {
+    const nextMode = modeOverride ?? this.gameMode;
+    const modeChanged = nextMode !== this.gameMode;
+    this.gameMode = nextMode;
+
+    if (this.currentLevelId === levelId && this.track && !modeChanged) {
       this.resetGridPositions();
       this.emitHudSnapshot();
       return;
@@ -2256,7 +2764,7 @@ export class RacingEngine {
 
     this.scene.remove(this.track.group);
     this.track.dispose();
-    this.track = new RacingTrack(levelId, this.textures);
+    this.track = new RacingTrack(levelId, this.textures, this.gameMode);
     this.track.applyCollectedStars(this.collectedStarIds);
     this.scene.add(this.track.group);
 
@@ -2305,10 +2813,14 @@ export class RacingEngine {
   }
 
   public toggleCameraMode(): void {
-    const order: CameraMode[] = ['chase', 'hood', 'far'];
+    const order: CameraMode[] = ['chase', 'hood', 'far', 'overview', 'orbit'];
     const idx = order.indexOf(this.cameraMode);
     this.cameraMode = order[(idx + 1) % order.length];
     const player = this.racers[0];
+    if (this.cameraMode === 'orbit') {
+      this.orbitYaw = player.heading + 0.65;
+      this.orbitPitch = 0.34;
+    }
     player.rig.setCockpitMode(false);
     this.emitHudSnapshot();
   }
@@ -2363,6 +2875,10 @@ export class RacingEngine {
     Object.assign(this.input, partial);
     if (partial.accelerate || partial.nitro || partial.brake || partial.steerLeft || partial.steerRight) {
       this.audio.unlock();
+      if (!this.firstInputFired && this.phase === 'racing') {
+        this.firstInputFired = true;
+        this.onMilestone?.('first_input');
+      }
     }
   }
 
@@ -2598,37 +3114,119 @@ export class RacingEngine {
 
     if (this.phase === 'racing') {
       this.raceElapsedMs += simDt * 1000;
+      // Sustained-FPS dynamic quality downscaling (once per session, real GPUs only)
+      if (!this.isSoftwareGl && !this.autoScaleAppliedOnce && this.graphicsQuality !== 'low') {
+        this.autoScaleWindowSec += dt;
+        this.autoScaleFrames++;
+        if (this.autoScaleWindowSec >= 5.0) {
+          const avgFps = this.autoScaleFrames / this.autoScaleWindowSec;
+          this.autoScaleWindowSec = 0;
+          this.autoScaleFrames = 0;
+          if (avgFps < 28) {
+            const nextPreset: GraphicsQuality =
+              this.graphicsQuality === 'ultra'
+                ? 'high'
+                : this.graphicsQuality === 'high'
+                  ? 'medium'
+                  : 'low';
+            this.autoScaleAppliedOnce = true;
+            this.autoScaledQuality = true;
+            this.setGraphicsQuality(nextPreset);
+            this.onQualityAutoScaled?.(nextPreset);
+          }
+        }
+      }
       if (this.gameMode === 'trick' && this.raceElapsedMs >= TRICK_DURATION_MS) {
         this.finishCurrentRun();
         return;
+      }
+      if (this.gameMode === 'drift') {
+        const eventDur = this.track.foundryDriftLayout
+          ? getFoundryDriftEvent(this.foundryDriftEventId).durationMs
+          : DRIFT_EVENT_DURATION_MS;
+        if (eventDur > 0 && this.raceElapsedMs >= eventDur) {
+          this.finishCurrentRun();
+          return;
+        }
       }
       if (this.track.isArena && this.gameMode === 'race' && this.raceElapsedMs >= ARENA_DURATION_MS) {
         this.finishCurrentRun();
         return;
       }
+      // Horizon Highway: recycle bounded road chunk pool, tint fog smoothly by region & award 500m checkpoints
+      if (this.track.isAdventure) {
+        const reg = this.track.updateHorizon(player.z);
+        if (reg && reg.name !== this.horizonRegionName) {
+          this.horizonRegionName = reg.name;
+          this.showStuntBanner(reg.name.toUpperCase(), 1.8);
+          if (this.timeOfDay === 'day') {
+            this.scene.background = new THREE.Color(reg.fogHex);
+            if (this.scene.fog instanceof THREE.FogExp2) {
+              this.scene.fog.color.setHex(reg.fogHex);
+            }
+          }
+        }
+        const distM = Math.max(0, Math.round(-player.z));
+        this.horizonCheckpointM = computeNextCheckpointM(distM);
+        const cpIndex = Math.floor(distM / HORIZON_CHECKPOINT_INTERVAL_M);
+        if (cpIndex > this.lastHorizonCheckpointM) {
+          this.lastHorizonCheckpointM = cpIndex;
+          player.nitro = Math.min(100, player.nitro + 30);
+          player.airScore += 250;
+          this.audio.playStarChime();
+          this.showStuntBanner(`CHECKPOINT ${cpIndex * HORIZON_CHECKPOINT_INTERVAL_M}M · +250`, 1.6);
+        }
+        if (this.droneMesh) {
+          this.droneMesh.visible = true;
+          this.droneMesh.position.set(
+            player.x + Math.sin(this.stuntElapsed * 1.4) * 2.2 + 2.4,
+            player.y + 2.7 + Math.sin(this.stuntElapsed * 3.1) * 0.28,
+            player.z - 1.2
+          );
+          this.droneMesh.rotation.y += simDt * 2.2;
+        }
+      } else if (this.droneMesh) {
+        this.droneMesh.visible = false;
+      }
     }
 
     const soloMode =
       this.track.isArena ||
+      this.track.isAdventure ||
       this.gameMode === 'time_trial' ||
+      this.gameMode === 'drift' ||
+      this.gameMode === 'adventure' ||
       this.gameMode === 'trick' ||
       this.gameMode === 'traffic' ||
       this.gameMode === 'free_drive';
 
-    // Update racers
+    // Fixed-timestep physics accumulator (120Hz) for deterministic, frame-rate-independent handling & jumps
+    const FIXED_DT = 1 / 120;
+    this.physicsAccumulator = Math.min(this.physicsAccumulator + simDt, FIXED_DT * 4);
+    let steps = 0;
     if (soloMode) {
-      if (this.phase === 'racing') {
-        this.stepPlayerPhysics(player, simDt);
+      while (this.physicsAccumulator >= FIXED_DT && steps < 4) {
+        if (this.phase === 'racing') {
+          this.stepPlayerPhysics(player, FIXED_DT);
+        }
+        this.physicsAccumulator -= FIXED_DT;
+        steps++;
       }
       this.syncCarTransform(player, simDt);
       player.rank = 1;
     } else {
-      for (const r of this.racers) {
-        if (r.config.isPlayer && this.phase === 'racing') {
-          this.stepPlayerPhysics(r, simDt);
-        } else {
-          this.stepAiPhysics(r, simDt);
+      while (this.physicsAccumulator >= FIXED_DT && steps < 4) {
+        for (const r of this.racers) {
+          if (r.config.isPlayer && this.phase === 'racing') {
+            this.stepPlayerPhysics(r, FIXED_DT);
+          } else {
+            this.stepAiPhysics(r, FIXED_DT);
+          }
         }
+        this.physicsAccumulator -= FIXED_DT;
+        steps++;
+      }
+      for (const r of this.racers) {
         this.syncCarTransform(r, simDt);
       }
 
@@ -2765,7 +3363,7 @@ export class RacingEngine {
 
     // 1. Query closest track point purely for surface detection & lap progress (NEVER locks horizontal position!)
     const trackInfo = this.track.getTrackInfoAt(r.x, r.z, r.sampleIdx);
-    if (!this.track.isArena) {
+    if (!this.track.isArena && !this.track.isAdventure) {
       this.updateLapProgress(r, trackInfo.sampleIdx);
     }
 
@@ -2775,6 +3373,13 @@ export class RacingEngine {
     if (r.comboDecayTimer > 0 && !r.isDrifting && !r.isAirborne) {
       r.comboDecayTimer = Math.max(0, r.comboDecayTimer - dt);
       if (r.comboDecayTimer === 0) r.currentCombo = 1;
+    }
+
+    if (this.passiveNitroRegen > 0 && !r.isBoosting && !r.isOffTrack) {
+      r.nitro = Math.min(100, r.nitro + this.passiveNitroRegen * dt);
+    }
+    if (this.track.isAdventure && this.equippedDrone === 'slipstream' && !r.isBoosting) {
+      r.nitro = Math.min(100, r.nitro + 3.0 * dt);
     }
 
     if (this.track.isArena) {
@@ -2792,18 +3397,68 @@ export class RacingEngine {
       }
     }
 
-    const preBaseRoadY = this.track.isArena ? 0 : trackInfo.surfaceY;
+    const preBaseRoadY = this.track.isArena || this.track.isAdventure ? 0 : trackInfo.surfaceY;
     const preCeilingY = Math.max(r.y + 1.8, r.y + Math.abs(r.speed) * dt * 1.9);
     const preStunt = this.track.getStuntSurfaceAt(r.x, r.z, preBaseRoadY, preCeilingY);
-    r.isOffTrack =
-      !this.track.isArena &&
-      !r.isAirborne &&
-      !r.wasOnRamp &&
-      !preStunt.onRamp &&
-      trackInfo.dist > this.track.roadHalfWidth;
+    const fdpSurface = this.track.foundryDriftLayout
+      ? this.track.foundryDriftLayout.querySurface(r.x, r.z)
+      : null;
+    if (fdpSurface) {
+      this.foundryDriftSection = fdpSurface.section;
+    }
+    r.isOffTrack = fdpSurface
+      ? !fdpSurface.onAsphalt
+      : !this.track.isArena &&
+        !this.track.isAdventure &&
+        !r.isAirborne &&
+        !r.wasOnRamp &&
+        !preStunt.onRamp &&
+        trackInfo.dist > this.track.roadHalfWidth;
 
-    // 2. Arena perimeter bounce rails (matched exactly to visible steel barriers) vs Circuit wall sliding
-    if (this.track.isArena) {
+    let wallRubbingThisStep = false;
+    // 2. Arena / Horizon / Foundry Drift Park / Circuit barrier handling
+    if (this.track.isAdventure) {
+      const limitX = 11.4;
+      if (r.x > limitX) {
+        r.x = limitX;
+        r.heading = normalizeAngle(Math.PI + 0.08);
+        r.speed *= 0.92;
+        wallRubbingThisStep = true;
+      } else if (r.x < -limitX) {
+        r.x = -limitX;
+        r.heading = normalizeAngle(Math.PI - 0.08);
+        r.speed *= 0.92;
+        wallRubbingThisStep = true;
+      }
+    } else if (this.track.foundryDriftLayout) {
+      const res = this.track.foundryDriftLayout.resolveBarrierCollision(r.x, r.z, 1.35);
+      if (res.hit) {
+        r.x = res.x;
+        r.z = res.z;
+        wallRubbingThisStep = true;
+        this.lastWallHitMs = this.raceElapsedMs;
+        // Reflect/slide velocity smoothly along barrier tangent without trapping the car
+        const vx = Math.sin(r.heading);
+        const vz = Math.cos(r.heading);
+        const vn = vx * res.nx + vz * res.nz;
+        if (vn < 0) {
+          const slideX = vx - vn * res.nx * 1.12;
+          const slideZ = vz - vn * res.nz * 1.12;
+          if (Math.hypot(slideX, slideZ) > 0.01) {
+            r.heading = normalizeAngle(Math.atan2(slideX, slideZ));
+          }
+          r.speed *= Math.max(0.55, 1 + vn * 0.35);
+        } else {
+          r.speed *= 0.9;
+        }
+        this.cameraShake = Math.max(this.cameraShake, 0.24);
+        this.effects.spawnCrashSparks(r.x, r.y + 0.32, r.z, 10);
+        if (this.raceElapsedMs - this.lastBumpSoundMs >= 260 || this.raceElapsedMs < this.lastBumpSoundMs) {
+          this.lastBumpSoundMs = this.raceElapsedMs;
+          this.audio.playImpact();
+        }
+      }
+    } else if (this.track.isArena) {
       const limitX = FOUNDRY_YARD_HALF_X - 2.3;
       const limitZ = FOUNDRY_YARD_HALF_Z - 2.3;
       let hitWall = false;
@@ -2812,6 +3467,7 @@ export class RacingEngine {
       if (r.z > limitZ) { r.z = limitZ; hitWall = true; r.heading = normalizeAngle(Math.PI - r.heading); }
       else if (r.z < -limitZ) { r.z = -limitZ; hitWall = true; r.heading = normalizeAngle(Math.PI - r.heading); }
       if (hitWall) {
+        wallRubbingThisStep = true;
         const impactSpeed = Math.abs(r.speed);
         r.speed *= 0.72;
         this.cameraShake = Math.max(this.cameraShake, impactSpeed > 26 ? 0.55 : 0.35);
@@ -2832,6 +3488,8 @@ export class RacingEngine {
       r.respawnTimer = 1.0;
       return;
     } else if (r.invulnTimer <= 0 && trackInfo.dist >= this.track.guardrailOffset - 1.15) {
+      wallRubbingThisStep = true;
+      this.lastWallHitMs = this.raceElapsedMs;
       // Anti-stuck smooth wall sliding with sparks instead of dead-stopping on grazing barrier touches
       const headingErr = normalizeAngle(trackInfo.heading - r.heading);
       const signSide = trackInfo.signedOffset >= 0 ? 1 : -1;
@@ -2860,6 +3518,8 @@ export class RacingEngine {
 
     // 3. True World-Space Steering & Powerslide Drifting
     const rawSteer = (this.input.steerLeft ? 1 : 0) + (this.input.steerRight ? -1 : 0);
+    const wantsAutoAccel = this.touchAutoAccelEnabled && this.controlLayout === 'casual' && !this.input.brake;
+    const effectiveAccel = this.input.accelerate || wantsAutoAccel;
     r.steerAngle = THREE.MathUtils.damp(r.steerAngle, rawSteer, 11, dt);
 
     if (Math.abs(rawSteer) > 0.1) {
@@ -2874,6 +3534,10 @@ export class RacingEngine {
       r.padBoostTimer > 0 ||
       this.driftBoostTimer > 0;
     r.isBoosting = canBoost;
+    if (canBoost && !this.firstNitroFired) {
+      this.firstNitroFired = true;
+      this.onMilestone?.('first_nitro');
+    }
 
     if (
       this.input.nitro &&
@@ -2901,7 +3565,7 @@ export class RacingEngine {
       r.speed = THREE.MathUtils.damp(r.speed, Math.max(14, r.speed), 0.03, dt);
     } else if (r.isBoosting) {
       r.speed += (r.padBoostTimer > 0 ? 58 : this.driftBoostTimer > 0 ? 48 : 44) * dt;
-    } else if (this.input.accelerate) {
+    } else if (effectiveAccel) {
       const accelCurve = 32 * (1 - 0.52 * Math.min(1, r.speed / baseTopSpeed));
       r.speed += Math.max(8, accelCurve) * dt;
     } else if (this.input.brake) {
@@ -2924,12 +3588,17 @@ export class RacingEngine {
       r.speed = Math.min(r.speed, baseTopSpeed * 1.4);
     }
 
+    if (r.speed > 0.5) {
+      this.distanceDrivenM += r.speed * dt;
+    }
+
     // Powerslide / Drift trigger (grounded only)
     const speedKmh = r.speed * 3.6;
+    const minDriftSpeedKmh = this.track.foundryDriftLayout ? 25 : 85;
     const wantsDrift =
       !r.isOffTrack &&
       !r.isAirborne &&
-      speedKmh > 85 &&
+      speedKmh > minDriftSpeedKmh &&
       Math.abs(rawSteer) > 0.25 &&
       (this.input.brake || r.steerHoldTime > 0.34);
 
@@ -2937,12 +3606,19 @@ export class RacingEngine {
     r.isDrifting = wantsDrift;
 
     if (r.isDrifting) {
+      if (!this.firstDriftFired) {
+        this.firstDriftFired = true;
+        this.onMilestone?.('first_drift');
+      }
       this.driftHoldTimer += dt;
       this.driftDistanceM += Math.abs(r.speed) * dt;
-      const targetSlip = Math.sign(rawSteer) * THREE.MathUtils.clamp(0.32 + this.driftHoldTimer * 0.14, 0.32, 0.52);
-      r.driftAngle = THREE.MathUtils.damp(r.driftAngle, targetSlip, 6.5, dt);
+      const maxSlip = this.driftAssist && this.gameMode === 'drift' ? 0.56 : 0.64;
+      const targetSlip = Math.sign(rawSteer) * THREE.MathUtils.clamp(0.32 + this.driftHoldTimer * 0.14, 0.32, maxSlip);
+      r.driftAngle = THREE.MathUtils.damp(r.driftAngle, targetSlip, this.driftAssist ? 7.5 : 6.0, dt);
       r.nitro = Math.min(100, r.nitro + 21 * dt);
-      r.driftScore += Math.round(speedKmh * 0.85 * dt * r.currentCombo);
+      if (this.gameMode !== 'drift') {
+        r.driftScore += Math.round(speedKmh * 0.85 * dt * r.currentCombo);
+      }
       r.comboDecayTimer = COMBO_DECAY_SECONDS;
       if (this.track.isArena) {
         this.foundryCombo.drift += dt;
@@ -2972,6 +3648,63 @@ export class RacingEngine {
       r.driftAngle = THREE.MathUtils.damp(r.driftAngle, 0, 8.5, dt);
     }
 
+    // Professional Drift scoring (anti-farming, clipping points, transitions, clean run bonus)
+    if (this.gameMode === 'drift') {
+      let clipHit = false;
+      for (let ci = 0; ci < this.track.clippingPoints.length; ci++) {
+        const cp = this.track.clippingPoints[ci];
+        if (Math.hypot(r.x - cp.x, r.z - cp.z) < 6.0) {
+          clipHit = true;
+          break;
+        }
+      }
+      const prevBanked = this.driftScorer.bankedScore;
+      const inScoringZone = fdpSurface
+        ? fdpSurface.inScoringZone
+        : Math.abs(trackInfo.curvature) > 0.0055 || r.isDrifting;
+      const res = this.driftScorer.step({
+        dt,
+        speedKmh,
+        slipAngleRad: r.driftAngle,
+        signedDirection: Math.sign(r.driftAngle || r.steerAngle),
+        isAirborne: r.isAirborne,
+        isOffTrack: fdpSurface ? !fdpSurface.inScoringZone : r.isOffTrack,
+        wallContact: wallRubbingThisStep || this.raceElapsedMs - this.lastWallHitMs < 400,
+        collisionRecent: false,
+        inValidZone: inScoringZone,
+        nearClippingPoint: clipHit,
+        reverseDriving: r.speed < -0.5,
+      });
+      r.driftScore = this.driftScorer.totalScore;
+      r.currentCombo = Math.max(1, Math.min(MAX_COMBO, this.driftScorer.combo));
+      r.bestDriftCombo = Math.max(r.bestDriftCombo, r.currentCombo);
+      this.driftSnap = {
+        slipDeg: Math.round((Math.abs(r.driftAngle) * 180) / Math.PI),
+        activePoints: Math.round(this.driftScorer.activeChainScore),
+        transitions: this.driftScorer.transitions,
+        clipHits: this.driftScorer.clipHits,
+        zoneValid: fdpSurface ? fdpSurface.inScoringZone : Math.abs(trackInfo.curvature) > 0.0055,
+        cleanRun: this.driftScorer.isCleanRun,
+      };
+      const bankedNow = this.driftScorer.bankedScore - prevBanked;
+      if (res.event === 'bank' && bankedNow >= 180) {
+        this.showStuntBanner(
+          fdpSurface
+            ? `CHAIN COMPLETED +${Math.round(bankedNow)}`
+            : `DRIFT BANKED +${Math.round(bankedNow)}`,
+          1.25
+        );
+      } else if (res.event === 'clip') {
+        this.showStuntBanner(fdpSurface ? 'PERFECT CLIPPING +250' : 'CLIPPING POINT +250', 0.95);
+      } else if (res.event === 'transition') {
+        this.showStuntBanner(fdpSurface ? 'CLEAN TRANSITION +180' : 'TRANSITION +180', 0.95);
+      } else if (res.event === 'great_drift') {
+        this.showStuntBanner('GREAT DRIFT', 0.85);
+      } else if (res.event === 'good_drift') {
+        this.showStuntBanner('GOOD DRIFT', 0.75);
+      }
+    }
+
     // World-space heading rotation (gentle air steering while jumping)
     const speedFactor = THREE.MathUtils.clamp(Math.abs(r.speed) / 22, 0.15, 1.0);
     const highSpeedTighten = 1.0 - 0.22 * THREE.MathUtils.clamp(r.speed / 85, 0, 1);
@@ -2981,12 +3714,28 @@ export class RacingEngine {
     const reverseSign = r.speed >= -0.5 ? 1 : -1;
 
     const turnRate =
-      1.55 * speedFactor * highSpeedTighten * driftTurnMult * offTrackGrip * airControl * reverseSign;
+      1.55 *
+      this.steeringSensitivity *
+      computeUpgradeMultipliers(this.upgrades).turnMult *
+      speedFactor *
+      highSpeedTighten *
+      driftTurnMult *
+      offTrackGrip *
+      airControl *
+      reverseSign;
     r.heading = normalizeAngle(r.heading + r.steerAngle * turnRate * dt);
 
-    // Beginner steering assist (Level 1 / 2)
+    // Beginner steering assist (Level 1 / 2 circuits only; never fight player on Foundry Drift Park)
     const assist = this.track.levelConfig.steeringAssist;
-    if (!this.track.isArena && assist > 0 && !r.isOffTrack && !r.isAirborne && Math.abs(rawSteer) > 0.1 && r.speed > 12) {
+    if (
+      !this.track.isArena &&
+      !this.track.foundryDriftLayout &&
+      assist > 0 &&
+      !r.isOffTrack &&
+      !r.isAirborne &&
+      Math.abs(rawSteer) > 0.1 &&
+      r.speed > 12
+    ) {
       const headingErr = normalizeAngle(trackInfo.heading - r.heading);
       if (Math.sign(headingErr) === Math.sign(rawSteer)) {
         r.heading = normalizeAngle(r.heading + headingErr * assist * 1.4 * dt);
@@ -3148,6 +3897,7 @@ export class RacingEngine {
       }
 
       if (r.y <= groundY) {
+        const impactVy = Math.abs(r.vy);
         r.y = groundY;
         const landedAirTime = r.airTime;
         r.isAirborne = false;
@@ -3160,36 +3910,44 @@ export class RacingEngine {
         this.airSpinsAwarded = 0;
         this.airFlipsAwarded = 0;
         this.manualSlowMo = false;
+        const cleanLanding =
+          Math.abs(r.pitchTilt) < 0.85 && Math.abs(r.rollTilt) < 0.65 && impactVy < 34;
         if (landedAirTime >= 0.25) {
           const burstIntensity = Math.min(1.6, 0.55 + landedAirTime * 0.45);
-          this.suspVy -= Math.min(4.2, 1.4 + landedAirTime * 1.1);
+          this.suspVy -= Math.min(4.2, 1.4 + impactVy * 0.14);
           this.effects.spawnLandingBurst(r.x, r.y, r.z, burstIntensity);
-          this.cameraShake = Math.max(this.cameraShake, Math.min(0.48, landedAirTime * 0.2));
+          this.cameraShake = Math.max(this.cameraShake, Math.min(0.42, landedAirTime * 0.18));
         }
-        if (landedAirTime >= 0.35) {
+        if (landedAirTime >= 0.42) {
           const isBonusDeck = this.track.isArena && stunt.foundrySurface?.kind === 'bonus';
-          const baseAirPts = Math.round(landedAirTime * 260);
+          const baseAirPts = Math.round(landedAirTime * (cleanLanding ? 260 : 100));
           const pts = baseAirPts * r.currentCombo;
           r.airScore += pts;
           if (this.track.isArena) {
             this.foundryCombo.add('air', Math.round(landedAirTime * 100), 'AIR TIME');
-            const landingBonus = this.foundryCombo.add(
-              'landing',
-              isBonusDeck ? 450 : 150,
-              isBonusDeck ? 'HIGH DECK ×3' : 'CLEAN LANDING'
-            );
-            r.airScore += landingBonus;
+            if (cleanLanding) {
+              const landingBonus = this.foundryCombo.add(
+                'landing',
+                isBonusDeck ? 450 : 150,
+                isBonusDeck ? 'HIGH DECK ×3' : 'CLEAN LANDING'
+              );
+              r.airScore += landingBonus;
+            }
           }
           r.bestDriftCombo = Math.max(r.bestDriftCombo, r.currentCombo);
-          r.nitro = Math.min(100, r.nitro + Math.min(30, 10 + landedAirTime * 10));
+          if (cleanLanding) {
+            r.nitro = Math.min(100, r.nitro + Math.min(30, 10 + landedAirTime * 10));
+          }
           r.comboDecayTimer = COMBO_DECAY_SECONDS + 0.7;
           this.spawnOrganicSmoke(r.x, r.y + 0.15, r.z, 0, 0.8, 0, 1.0, 3.6, 0.55, 0xede6da, 0.32);
           const comboLabel = r.currentCombo > 1 ? ` · COMBO x${r.currentCombo}` : '';
           this.showStuntBanner(
-            isBonusDeck
-              ? `HIGH DECK ×3${comboLabel} · +${pts}`
-              : `AIR TIME ${landedAirTime.toFixed(1)}s${comboLabel} · +${pts}`,
-            2.1
+            !cleanLanding
+              ? `ROUGH LANDING · +${pts}`
+              : isBonusDeck
+                ? `HIGH DECK ×3${comboLabel} · +${pts}`
+                : `AIR TIME ${landedAirTime.toFixed(1)}s${comboLabel} · +${pts}`,
+            2.0
           );
         }
       }
@@ -3211,7 +3969,28 @@ export class RacingEngine {
     }
 
     if (this.track.isArena) {
-      this.foundryGrounded = r.isAirborne ? 0 : 4;
+      // Real 4-wheel independent ground contact checks (FL, FR, RL, RR)
+      const visualYawW = r.heading + r.driftAngle;
+      const sinW = Math.sin(visualYawW);
+      const cosW = Math.cos(visualYawW);
+      let wheelHits = 0;
+      const wheelOffsets: Array<[number, number]> = [
+        [-0.86, 1.38],
+        [0.86, 1.38],
+        [-0.86, -1.32],
+        [0.86, -1.32],
+      ];
+      if (!r.isAirborne) {
+        for (const [lx, lz] of wheelOffsets) {
+          const wx = r.x + lx * cosW + lz * sinW;
+          const wz = r.z - lx * sinW + lz * cosW;
+          const wq = queryFoundrySurface(wx, wz, r.y + 1.4);
+          if (wq.surface && Math.abs(r.y - wq.h) < 0.78) {
+            wheelHits++;
+          }
+        }
+      }
+      this.foundryGrounded = r.isAirborne ? 0 : wheelHits;
       this.foundryCombo.air = r.isAirborne ? r.airTime : 0;
       if (stunt.foundrySurface) {
         this.foundryLastSurfaceId = stunt.foundrySurface.id;
@@ -3265,6 +4044,10 @@ export class RacingEngine {
           this.foundryNearTrucks.add(i);
           const pts = this.foundryCombo.add('nearMiss', 100, 'NEAR MISS');
           this.nearMissCount++;
+          if (!this.firstNearMissFired) {
+            this.firstNearMissFired = true;
+            this.onMilestone?.('first_near_miss');
+          }
           this.nearMissScore += pts;
           r.comboDecayTimer = COMBO_DECAY_SECONDS;
           this.audio.playStarChime();
@@ -3814,17 +4597,17 @@ export class RacingEngine {
         r.passedMidpoint = false;
         r.lap++;
         if (
-          r.lap > TOTAL_LAPS &&
+          r.lap > this.totalLaps &&
           r.finishTimeMs === null &&
           this.gameMode !== 'free_drive' &&
           this.gameMode !== 'trick' &&
-          this.gameMode !== 'traffic'
+          this.gameMode !== 'traffic' &&
+          this.gameMode !== 'drift' &&
+          this.gameMode !== 'adventure'
         ) {
           r.finishTimeMs = this.raceElapsedMs;
           if (r.config.isPlayer && this.phase === 'racing') {
-            this.phase = 'finished';
-            this.audio.playBeep(true);
-            this.emitHudSnapshot();
+            this.finishCurrentRun();
           }
         }
       }
@@ -3835,7 +4618,7 @@ export class RacingEngine {
     if (!r.passedMidpoint && newRel > N * 0.75) {
       r.totalProgress = r.lap - (N - newRel) / N;
     } else {
-      r.totalProgress = Math.min(TOTAL_LAPS + 1, r.lap + r.lapProgress);
+      r.totalProgress = Math.min(this.totalLaps + 1, r.lap + r.lapProgress);
     }
   }
 
@@ -3955,16 +4738,17 @@ export class RacingEngine {
       });
     }
 
-    // Off-track bumpy camera shake + crash impact shake
+    // Off-track bumpy camera shake + crash impact shake (honoring Reduced Shake preference)
+    const shakeScale = this.reducedShake ? 0.2 : 1.0;
     const offTrackShake = player.isOffTrack && player.speed > 8 ? 0.08 * Math.min(1, player.speed / 35) : 0;
-    const totalShake = this.cameraShake * 0.35 + offTrackShake;
+    const totalShake = (this.cameraShake * 0.35 + offTrackShake) * shakeScale;
     const shakeTime = performance.now() * 0.045;
     const shakeX =
       (totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0) +
-      Math.sin(shakeTime) * this.nitroShake;
+      Math.sin(shakeTime) * this.nitroShake * shakeScale;
     const shakeY =
       (totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0) +
-      Math.cos(shakeTime * 1.17) * this.nitroShake * 0.7;
+      Math.cos(shakeTime * 1.17) * this.nitroShake * 0.7 * shakeScale;
 
     if (this.cameraMode === 'hood' || this.cameraMode === 'cockpit') {
       // Low crisp hood / bumper speed camera with unobstructed road view
@@ -3982,6 +4766,41 @@ export class RacingEngine {
 
       this.camera.position.set(eyeX, eyeY, eyeZ);
       this.camera.lookAt(lookX, lookY, lookZ);
+      return;
+    }
+
+    if (this.cameraMode === 'overview') {
+      // Sky overview camera keeping player + tier layout + upcoming landing zone visible
+      const sinO = Math.sin(player.heading);
+      const cosO = Math.cos(player.heading);
+      const targetX = player.x - sinO * 26;
+      const targetY = player.y + (this.track.isArena ? 38 : 28);
+      const targetZ = player.z - cosO * 26;
+      this.cameraPos.x = THREE.MathUtils.damp(this.cameraPos.x, targetX, 4.5, dt);
+      this.cameraPos.y = THREE.MathUtils.damp(this.cameraPos.y, targetY, 4.5, dt);
+      this.cameraPos.z = THREE.MathUtils.damp(this.cameraPos.z, targetZ, 4.5, dt);
+      this.camera.position.copy(this.cameraPos);
+      this.camera.lookAt(player.x + sinO * 12, player.y + 1.5, player.z + cosO * 12);
+      return;
+    }
+
+    if (this.cameraMode === 'orbit') {
+      // Free-orbit drag inspection camera around the active vehicle
+      const cosP = Math.cos(this.orbitPitch);
+      _vec3A.set(
+        player.x + Math.sin(this.orbitYaw) * cosP * this.orbitDist,
+        player.y + 1.1 + Math.sin(this.orbitPitch) * this.orbitDist,
+        player.z + Math.cos(this.orbitYaw) * cosP * this.orbitDist
+      );
+      if (this.track.isArena) {
+        _vec3A.x = THREE.MathUtils.clamp(_vec3A.x, -FOUNDRY_YARD_HALF_X + 1.5, FOUNDRY_YARD_HALF_X - 1.5);
+        _vec3A.z = THREE.MathUtils.clamp(_vec3A.z, -FOUNDRY_YARD_HALF_Z + 1.5, FOUNDRY_YARD_HALF_Z - 1.5);
+        const cq = queryFoundrySurface(_vec3A.x, _vec3A.z, _vec3A.y + 2.0);
+        if (cq.surface && _vec3A.y < cq.h + 1.2) _vec3A.y = cq.h + 1.2;
+      }
+      this.cameraPos.lerp(_vec3A, 1 - Math.exp(-9 * dt));
+      this.camera.position.copy(this.cameraPos);
+      this.camera.lookAt(player.x, player.y + 0.9, player.z);
       return;
     }
 
@@ -4015,9 +4834,19 @@ export class RacingEngine {
 
     const suspCamY = player.isAirborne ? 0 : this.suspY * 0.45;
     _vec3A.set(player.x - sinC * this.chaseDist, player.y + chaseHeight + suspCamY, player.z - cosC * this.chaseDist);
-    const trackUnderCam = this.track.getTrackInfoAt(_vec3A.x, _vec3A.z, player.sampleIdx);
-    if (_vec3A.y < trackUnderCam.surfaceY + 1.4) {
-      _vec3A.y = trackUnderCam.surfaceY + 1.4;
+    // Camera collision avoidance against perimeter walls and elevated decks/ramps
+    if (this.track.isArena) {
+      _vec3A.x = THREE.MathUtils.clamp(_vec3A.x, -FOUNDRY_YARD_HALF_X + 1.6, FOUNDRY_YARD_HALF_X - 1.6);
+      _vec3A.z = THREE.MathUtils.clamp(_vec3A.z, -FOUNDRY_YARD_HALF_Z + 1.6, FOUNDRY_YARD_HALF_Z - 1.6);
+      const camSurface = queryFoundrySurface(_vec3A.x, _vec3A.z, Math.max(player.y + 4.0, _vec3A.y + 1.5));
+      if (camSurface.surface && _vec3A.y < camSurface.h + 1.5) {
+        _vec3A.y = camSurface.h + 1.5;
+      }
+    } else {
+      const trackUnderCam = this.track.getTrackInfoAt(_vec3A.x, _vec3A.z, player.sampleIdx);
+      if (_vec3A.y < trackUnderCam.surfaceY + 1.4) {
+        _vec3A.y = trackUnderCam.surfaceY + 1.4;
+      }
     }
 
     this.cameraPos.copy(_vec3A);
@@ -4132,7 +4961,10 @@ export class RacingEngine {
 
     const soloMode =
       this.track.isArena ||
+      this.track.isAdventure ||
       this.gameMode === 'time_trial' ||
+      this.gameMode === 'drift' ||
+      this.gameMode === 'adventure' ||
       this.gameMode === 'trick' ||
       this.gameMode === 'traffic' ||
       this.gameMode === 'free_drive';
@@ -4144,14 +4976,23 @@ export class RacingEngine {
         colorHex: r.config.colorHex,
         isPlayer: r.config.isPlayer,
         rank: r.rank,
-        lap: Math.min(TOTAL_LAPS, r.lap),
+        lap: Math.min(this.totalLaps, r.lap),
         finishTimeMs: r.finishTimeMs,
       }));
 
+    const foundryEventSpec = this.track.foundryDriftLayout
+      ? getFoundryDriftEvent(this.foundryDriftEventId)
+      : null;
     const timeRemainingMs =
       this.gameMode === 'trick'
         ? Math.max(0, TRICK_DURATION_MS - this.raceElapsedMs)
-        : Math.max(0, ARENA_DURATION_MS - this.raceElapsedMs);
+        : this.gameMode === 'drift'
+          ? foundryEventSpec
+            ? foundryEventSpec.durationMs > 0
+              ? Math.max(0, foundryEventSpec.durationMs - this.raceElapsedMs)
+              : 0
+            : Math.max(0, DRIFT_EVENT_DURATION_MS - this.raceElapsedMs)
+          : Math.max(0, ARENA_DURATION_MS - this.raceElapsedMs);
 
     let nextRingAngle: number | null = null;
     let nextRingDist: number | null = null;
@@ -4202,8 +5043,8 @@ export class RacingEngine {
       isRespawning: player.respawnTimer > 0,
       respawnTimer: Math.max(0, player.respawnTimer),
       sharpTurnAlert: this.phase === 'racing' ? this.getUpcomingSharpTurn(player) : null,
-      lap: Math.min(TOTAL_LAPS, Math.max(1, player.lap)),
-      totalLaps: TOTAL_LAPS,
+      lap: Math.min(this.totalLaps, Math.max(1, player.lap)),
+      totalLaps: this.totalLaps,
       position: player.rank,
       totalRacers: soloMode ? 1 : this.racers.length,
       lapTimeMs: Math.max(0, this.raceElapsedMs - player.lapStartTimeMs),
@@ -4212,6 +5053,9 @@ export class RacingEngine {
       countdownValue: Math.max(0, Math.ceil(this.countdownTimer)),
       phase: this.phase,
       cameraMode: this.cameraMode,
+      graphicsQuality: this.graphicsQuality,
+      autoScaledQuality: this.autoScaledQuality,
+      distanceM: this.track.isAdventure ? Math.max(0, Math.round(-player.z)) : Math.round(this.distanceDrivenM),
       audioMuted: this.audioMuted,
       standings,
       gameMode: this.gameMode,
@@ -4223,8 +5067,9 @@ export class RacingEngine {
       starsCollected: this.collectedStarIds.size,
       totalStars: 12,
       damageStage: this.damageStage,
+      maxDamageStage: this.maxDamageStage,
       reviveAvailable: !this.reviveUsed,
-      showReviveCard: this.showReviveCard,
+      showReviveCard: false,
       slowMoActive: (this.slowMoPunchTimer > 0 || this.manualSlowMo) && this.phase === 'racing',
       trickTargetScore: TRICK_TARGET_SCORE,
       nextRingAngle,
@@ -4238,6 +5083,22 @@ export class RacingEngine {
       foundryCleanLandings: this.foundryCombo.landings,
       foundryChain: this.foundryCombo.chain,
       foundryMultiplier: this.foundryCombo.multiplier,
+      driftSlipDeg: this.driftSnap.slipDeg,
+      driftActivePoints: this.driftSnap.activePoints,
+      driftTransitions: this.driftSnap.transitions,
+      driftClipHits: this.driftSnap.clipHits,
+      driftZoneValid: this.driftSnap.zoneValid,
+      driftCleanRun: this.driftSnap.cleanRun,
+      driftAssist: this.driftAssist,
+      horizonRegion: this.horizonRegionName,
+      horizonCheckpointM: this.horizonCheckpointM,
+      horizonDrone: this.equippedDrone,
+      foundryDriftActive: Boolean(this.track.foundryDriftLayout),
+      foundryDriftEvent: this.foundryDriftEventId,
+      foundryDriftEventName: foundryEventSpec?.name,
+      foundryDriftObjective: foundryEventSpec?.objective,
+      foundryDriftSection: this.foundryDriftSection,
+      foundryDriftUnlimited: foundryEventSpec ? foundryEventSpec.durationMs === 0 : false,
     });
   }
 
@@ -4259,6 +5120,12 @@ export class RacingEngine {
     this.showroomDisposables = [];
     this.showroomEnvMap?.dispose();
     this.showroomEnvMap = null;
+    if (this.droneMesh) {
+      this.scene.remove(this.droneMesh);
+      this.droneMesh = null;
+    }
+    for (const d of this.droneDisposables) d.dispose();
+    this.droneDisposables = [];
     this.clearTraffic();
     this.track.dispose();
     this.effects.dispose();

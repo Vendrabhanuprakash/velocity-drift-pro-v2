@@ -1,7 +1,14 @@
 import { version } from '../package.json';
 import {
   CarId,
+  CarUpgrades,
+  ControlLayout,
+  DriftMedal,
+  DroneId,
+  GameMode,
+  GraphicsQuality,
   LanguageCode,
+  LapCountOption,
   LevelId,
   PaintFinishId,
   RimFinishId,
@@ -10,6 +17,8 @@ import {
   UnderglowId,
 } from './types/racing';
 import { CAR_ROSTER, PAINT_FINISHES, RIM_FINISHES, SPOILER_STYLES, UNDERGLOW_COLORS } from './game/garage';
+import { DEFAULT_UPGRADES } from './game/missions';
+import { emitTelemetry, markGameReadyLoadMs, type TelemetryEventName } from './game/telemetry';
 
 export interface GameSaveData {
   unlockedLevels: LevelId[];
@@ -39,10 +48,30 @@ export interface GameSaveData {
   firstRunDone: boolean;
   starRewardUnlocked: boolean;
   nearMissBest: number;
+  lastMode: GameMode;
+  graphicsQuality?: GraphicsQuality;
+  controlLayout: ControlLayout;
+  steeringSensitivity: number;
+  reducedShake: boolean;
+  upgrades: CarUpgrades;
+  trafficBestDistanceM: number;
+  driftChallengeMedals: Record<string, DriftMedal>;
+  dailyObjectiveDate: string;
+  dailyObjectiveProgress: number;
+  dailyObjectiveClaimed: boolean;
+  firstRewardGranted: boolean;
+  totalLaps: LapCountOption;
+  driftAssist: boolean;
+  equippedDrone: DroneId;
+  unlockedDrones: DroneId[];
+  horizonBestDistanceM: number;
+  weeklyChallengeKey: string;
+  weeklyChallengeProgress: number;
+  weeklyChallengeClaimed: boolean;
 }
 
 export const DEFAULT_SAVE_DATA: GameSaveData = {
-  unlockedLevels: [1, 4],
+  unlockedLevels: [1, 4, 5, 6, 7, 8, 9],
   coins: 0,
   bestScore: 0,
   muted: false,
@@ -69,6 +98,25 @@ export const DEFAULT_SAVE_DATA: GameSaveData = {
   firstRunDone: false,
   starRewardUnlocked: false,
   nearMissBest: 0,
+  lastMode: 'race',
+  controlLayout: 'casual',
+  steeringSensitivity: 1.0,
+  reducedShake: false,
+  upgrades: { ...DEFAULT_UPGRADES },
+  trafficBestDistanceM: 0,
+  driftChallengeMedals: {},
+  dailyObjectiveDate: '',
+  dailyObjectiveProgress: 0,
+  dailyObjectiveClaimed: false,
+  firstRewardGranted: false,
+  totalLaps: 3,
+  driftAssist: true,
+  equippedDrone: 'none',
+  unlockedDrones: ['none'],
+  horizonBestDistanceM: 0,
+  weeklyChallengeKey: '',
+  weeklyChallengeProgress: 0,
+  weeklyChallengeClaimed: false,
 };
 
 const SAVE_KEY = 'velocity_drift_pro_save_v1';
@@ -78,32 +126,44 @@ const VALID_SPOILERS = new Set<SpoilerStyleId>(SPOILER_STYLES.map((s) => s.id));
 const VALID_RIMS = new Set<RimFinishId>(RIM_FINISHES.map((r) => r.id));
 const VALID_UNDERGLOWS = new Set<UnderglowId>(UNDERGLOW_COLORS.map((u) => u.id));
 const VALID_LANGS = new Set<LanguageCode>(['en', 'es', 'pt', 'ru', 'tr', 'de', 'id']);
+const VALID_MODES = new Set<GameMode>(['race', 'time_trial', 'drift', 'adventure', 'trick', 'traffic', 'free_drive']);
+const VALID_QUALITY = new Set<GraphicsQuality>(['low', 'medium', 'high', 'ultra']);
+const VALID_MEDALS = new Set<DriftMedal>(['none', 'bronze', 'silver', 'gold']);
+const VALID_DRONES = new Set<DroneId>(['none', 'scout', 'slipstream', 'magnet']);
+const VALID_LEVELS = new Set<number>([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+const ALWAYS_UNLOCKED_LEVELS: LevelId[] = [1, 4, 5, 6, 7, 8, 9];
+export const INTERSTITIAL_COOLDOWN_MS = 120_000;
+export const INTERSTITIAL_MIN_SESSION_MS = 45_000;
+
 let gameReadySent = false;
 let rewardedRequestActive = false;
 let skipNextInterstitial = false;
 let firstRunCompleted = false;
 let lastBannerShowMs = 0;
+let lastInterstitialShowMs = 0;
+let sessionStartMs = Date.now();
 let adBlockDetected = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function sanitizeSaveData(value: unknown): GameSaveData {
-  if (!isRecord(value)) return { ...DEFAULT_SAVE_DATA };
+export function sanitizeSaveData(value: unknown): GameSaveData {
+  if (!isRecord(value)) return { ...DEFAULT_SAVE_DATA, upgrades: { ...DEFAULT_UPGRADES }, driftChallengeMedals: {} };
 
   const unlockedLevels: LevelId[] = Array.isArray(value.unlockedLevels)
     ? Array.from(
         new Set(
           value.unlockedLevels.filter(
-            (level): level is LevelId => level === 1 || level === 2 || level === 3 || level === 4
+            (level): level is LevelId => typeof level === 'number' && VALID_LEVELS.has(level)
           )
         )
       )
-    : [1, 4];
+    : [...ALWAYS_UNLOCKED_LEVELS];
 
-  if (!unlockedLevels.includes(1)) unlockedLevels.unshift(1);
-  if (!unlockedLevels.includes(4)) unlockedLevels.push(4);
+  for (const id of ALWAYS_UNLOCKED_LEVELS) {
+    if (!unlockedLevels.includes(id)) unlockedLevels.push(id);
+  }
   unlockedLevels.sort((a, b) => a - b);
 
   const unlockedPaints: PaintFinishId[] = Array.isArray(value.unlockedPaints)
@@ -256,6 +316,91 @@ function sanitizeSaveData(value: unknown): GameSaveData {
       typeof value.nearMissBest === 'number' && Number.isFinite(value.nearMissBest)
         ? Math.max(0, Math.floor(value.nearMissBest))
         : 0,
+    lastMode:
+      typeof value.lastMode === 'string' && VALID_MODES.has(value.lastMode as GameMode)
+        ? (value.lastMode as GameMode)
+        : DEFAULT_SAVE_DATA.lastMode,
+    graphicsQuality:
+      typeof value.graphicsQuality === 'string' && VALID_QUALITY.has(value.graphicsQuality as GraphicsQuality)
+        ? (value.graphicsQuality as GraphicsQuality)
+        : undefined,
+    controlLayout: value.controlLayout === 'advanced' ? 'advanced' : 'casual',
+    steeringSensitivity:
+      typeof value.steeringSensitivity === 'number' && Number.isFinite(value.steeringSensitivity)
+        ? Math.max(0.6, Math.min(1.5, value.steeringSensitivity))
+        : 1.0,
+    reducedShake: value.reducedShake === true,
+    upgrades: (() => {
+      const raw = isRecord(value.upgrades) ? value.upgrades : {};
+      const lvl = (k: keyof CarUpgrades): number => {
+        const v = raw[k];
+        return typeof v === 'number' && Number.isFinite(v)
+          ? Math.max(0, Math.min(3, Math.floor(v)))
+          : 0;
+      };
+      return {
+        engine: lvl('engine'),
+        tires: lvl('tires'),
+        handling: lvl('handling'),
+        nitro: lvl('nitro'),
+        durability: lvl('durability'),
+        recovery: lvl('recovery'),
+      };
+    })(),
+    trafficBestDistanceM:
+      typeof value.trafficBestDistanceM === 'number' && Number.isFinite(value.trafficBestDistanceM)
+        ? Math.max(0, Math.floor(value.trafficBestDistanceM))
+        : 0,
+    driftChallengeMedals: (() => {
+      const out: Record<string, DriftMedal> = {};
+      if (isRecord(value.driftChallengeMedals)) {
+        for (const [k, v] of Object.entries(value.driftChallengeMedals)) {
+          if (typeof v === 'string' && VALID_MEDALS.has(v as DriftMedal)) {
+            out[k] = v as DriftMedal;
+          }
+        }
+      }
+      return out;
+    })(),
+    dailyObjectiveDate: typeof value.dailyObjectiveDate === 'string' ? value.dailyObjectiveDate : '',
+    dailyObjectiveProgress:
+      typeof value.dailyObjectiveProgress === 'number' && Number.isFinite(value.dailyObjectiveProgress)
+        ? Math.max(0, value.dailyObjectiveProgress)
+        : 0,
+    dailyObjectiveClaimed: value.dailyObjectiveClaimed === true,
+    firstRewardGranted: value.firstRewardGranted === true,
+    totalLaps: value.totalLaps === 1 || value.totalLaps === 5 ? value.totalLaps : 3,
+    driftAssist: typeof value.driftAssist === 'boolean' ? value.driftAssist : true,
+    unlockedDrones: (() => {
+      const out: DroneId[] = Array.isArray(value.unlockedDrones)
+        ? Array.from(
+            new Set(
+              value.unlockedDrones.filter(
+                (id): id is DroneId => typeof id === 'string' && VALID_DRONES.has(id as DroneId)
+              )
+            )
+          )
+        : ['none'];
+      if (!out.includes('none')) out.unshift('none');
+      return out;
+    })(),
+    equippedDrone: (() => {
+      const raw = typeof value.equippedDrone === 'string' && VALID_DRONES.has(value.equippedDrone as DroneId)
+        ? (value.equippedDrone as DroneId)
+        : 'none';
+      const unlocked = Array.isArray(value.unlockedDrones) ? value.unlockedDrones : ['none'];
+      return raw === 'none' || unlocked.includes(raw) ? raw : 'none';
+    })(),
+    horizonBestDistanceM:
+      typeof value.horizonBestDistanceM === 'number' && Number.isFinite(value.horizonBestDistanceM)
+        ? Math.max(0, Math.floor(value.horizonBestDistanceM))
+        : 0,
+    weeklyChallengeKey: typeof value.weeklyChallengeKey === 'string' ? value.weeklyChallengeKey : '',
+    weeklyChallengeProgress:
+      typeof value.weeklyChallengeProgress === 'number' && Number.isFinite(value.weeklyChallengeProgress)
+        ? Math.max(0, value.weeklyChallengeProgress)
+        : 0,
+    weeklyChallengeClaimed: value.weeklyChallengeClaimed === true,
   };
 }
 
@@ -340,26 +485,51 @@ export function sendLifecycleMessage(
 export function notifyGameReady(): void {
   if (gameReadySent) return;
   gameReadySent = true;
+  sessionStartMs = Date.now();
+  const loadMs = markGameReadyLoadMs();
   bridge.setGameLoadingProgress(100);
   sendLifecycleMessage('game_ready');
+  emitTelemetry('game_ready', { load_ms: loadMs });
 }
 
 export function setFirstRunCompletedFlag(done: boolean): void {
   firstRunCompleted = done;
 }
 
-export function requestInterstitialAd(): void {
-  // First-run grace period + never stack an interstitial immediately after a rewarded video.
-  if (!firstRunCompleted) return;
+export function canShowInterstitialNow(nowMs = Date.now()): boolean {
+  if (!firstRunCompleted) return false;
+  if (skipNextInterstitial) return false;
+  if (nowMs - sessionStartMs < INTERSTITIAL_MIN_SESSION_MS) return false;
+  if (lastInterstitialShowMs > 0 && nowMs - lastInterstitialShowMs < INTERSTITIAL_COOLDOWN_MS) {
+    return false;
+  }
+  return true;
+}
+
+export function requestInterstitialAd(placement = 'race_finished'): boolean {
+  // First-run grace period, minimum engagement window, cooldown, and never stack after a rewarded video.
+  if (!firstRunCompleted) return false;
   if (skipNextInterstitial) {
     skipNextInterstitial = false;
-    return;
+    return false;
   }
-  if (!bridge.advertisement.isInterstitialSupported) return;
+  const now = Date.now();
+  if (!canShowInterstitialNow(now)) return false;
+  if (!bridge.advertisement.isInterstitialSupported) return false;
+  const busy = (state: string) => state === 'loading' || state === 'opened';
+  if (busy(bridge.advertisement.interstitialState) || busy(bridge.advertisement.rewardedState)) {
+    return false;
+  }
+  lastInterstitialShowMs = now;
+  emitTelemetry('ad_requested', { ad_type: 'interstitial', placement });
   try {
-    bridge.advertisement.showInterstitial('race_finished');
+    bridge.advertisement.showInterstitial(placement);
+    emitTelemetry('ad_shown', { ad_type: 'interstitial', placement });
+    return true;
   } catch (error) {
+    emitTelemetry('ad_failed', { ad_type: 'interstitial', placement });
     console.error('Unable to show the Playgama interstitial ad.', error);
+    return false;
   }
 }
 
@@ -367,16 +537,7 @@ export function trackAnalyticsEvent(
   eventName: string,
   payload?: Record<string, string | number | boolean>
 ): void {
-  try {
-    const analytics = (bridge as unknown as {
-      analytics?: { send?: (name: string, params?: Record<string, unknown>) => void };
-    }).analytics;
-    if (analytics && typeof analytics.send === 'function') {
-      analytics.send(eventName, { ...payload, game_version: version });
-    }
-  } catch {
-    // Analytics must never interrupt gameplay.
-  }
+  emitTelemetry(eventName as TelemetryEventName, payload);
 }
 
 export async function checkAdBlockStatus(): Promise<boolean> {
@@ -447,18 +608,23 @@ export function requestRewardedAd(
   }
 
   rewardedRequestActive = true;
+  emitTelemetry('ad_requested', { ad_type: 'rewarded', placement });
   trackAnalyticsEvent('rewarded_ad_clicked', { placement });
 
   return new Promise((resolve) => {
     let openedNotified = false;
-    const finish = (watched: boolean) => {
+    const finish = (watched: boolean, reason: 'rewarded' | 'closed' | 'failed') => {
       if (!rewardedRequestActive) return;
       rewardedRequestActive = false;
       ads.off(bridge.EVENT_NAME.REWARDED_STATE_CHANGED, onState);
       if (openedNotified) callbacks?.onClosed?.();
       if (watched) {
         skipNextInterstitial = true;
+        emitTelemetry('ad_completed', { ad_type: 'rewarded', placement });
+        emitTelemetry('reward_granted', { placement });
         trackAnalyticsEvent('rewarded_ad_completed', { placement });
+      } else if (reason === 'failed') {
+        emitTelemetry('ad_failed', { ad_type: 'rewarded', placement });
       }
       resolve(watched);
     };
@@ -466,11 +632,14 @@ export function requestRewardedAd(
     const onState = (state: unknown) => {
       if (state === 'opened' && !openedNotified) {
         openedNotified = true;
+        emitTelemetry('ad_shown', { ad_type: 'rewarded', placement });
         callbacks?.onOpened?.();
       } else if (state === 'rewarded') {
-        finish(true);
-      } else if (state === 'closed' || state === 'failed') {
-        finish(false);
+        finish(true, 'rewarded');
+      } else if (state === 'closed') {
+        finish(false, 'closed');
+      } else if (state === 'failed') {
+        finish(false, 'failed');
       }
     };
 
@@ -480,11 +649,11 @@ export function requestRewardedAd(
       ads.showRewarded(placement);
       // Bridge can ignore a request when another full-screen ad is already in progress.
       if (rewardedRequestActive && !busy(ads.rewardedState) && ads.rewardedState !== 'rewarded') {
-        finish(false);
+        finish(false, 'failed');
       }
     } catch (error) {
       console.error('Unable to show the Playgama rewarded ad.', error);
-      finish(false);
+      finish(false, 'failed');
     }
   });
 }

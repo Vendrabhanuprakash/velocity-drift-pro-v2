@@ -18,7 +18,6 @@ import {
   Play,
   RotateCcw,
   Rotate3d,
-  ShieldAlert,
   Sparkles,
   Star,
   Sun,
@@ -32,20 +31,34 @@ import {
 } from 'lucide-react';
 import {
   CarId,
+  ControlLayout,
+  DriftMedal,
+  DroneId,
   GameMode,
   GarageFocusPart,
+  GraphicsQuality,
   HudTelemetry,
   InputState,
   LanguageCode,
+  LapCountOption,
   LevelDifficulty,
   LevelId,
   PaintFinishId,
   RimFinishId,
+  ShowroomPreset,
   SpoilerStyleId,
   TimeOfDay,
   UnderglowId,
+  UpgradeKey,
 } from '../types/racing';
-import { LEVEL_LIST } from '../game/levels';
+import { getLevelsForMode, LEVELS } from '../game/levels';
+import { DRIFT_TRACK_MEDALS } from '../game/driftSystem';
+import {
+  FOUNDRY_DRIFT_EVENTS,
+  type FoundryDriftEventId,
+  type FoundryDriftSectionId,
+} from '../game/foundryDriftPark/layout';
+import { HORIZON_DRONES } from '../game/horizonHighway';
 import {
   CAR_ROSTER,
   computeCarStats,
@@ -56,12 +69,22 @@ import {
   UNDERGLOW_COLORS,
 } from '../game/garage';
 import { getModeLabel, LANGUAGE_LABELS, TRANSLATIONS } from '../game/i18n';
-import { getDailyCrateReward, getMissionByIndex, getTodayKey } from '../game/missions';
+import {
+  getDailyCrateReward,
+  getDailyObjectiveForDate,
+  getMissionByIndex,
+  getTodayKey,
+  getUpgradeCost,
+  getWeekKey,
+  getWeeklyChallengeForWeek,
+  UPGRADE_SPECS,
+} from '../game/missions';
 import { FOUNDRY_SECTOR_META, type FoundrySector } from '../game/stuntArena/arena';
 import { Minimap, MinimapHandle } from './Minimap';
 import { GameSaveData } from '../playgama';
 
-const GAME_MODES: GameMode[] = ['race', 'time_trial', 'trick', 'traffic', 'free_drive'];
+const GAME_MODES: GameMode[] = ['race', 'time_trial', 'drift', 'adventure', 'trick', 'traffic', 'free_drive'];
+const LAP_OPTIONS: LapCountOption[] = [1, 3, 5];
 
 interface HudOverlayProps {
   telemetry: HudTelemetry;
@@ -78,11 +101,12 @@ interface HudOverlayProps {
   touchControlsEnabled: boolean;
   trackOutline: {
     points: Array<{ x: number; z: number }>;
+    extraPaths?: Array<Array<{ x: number; z: number }>>;
     bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
     finishLine: { x: number; z: number; heading: number };
   } | null;
   minimapRef: React.RefObject<MinimapHandle | null>;
-  onSelectLevel: (levelId: LevelId) => void;
+  onSelectLevel: (levelId: LevelId, modeOverride?: GameMode) => void;
   onUnlockLevelWithCoins: (levelId: LevelId) => void;
   onSelectOrBuyCar: (id: CarId) => void;
   onSelectOrBuyPaint: (id: PaintFinishId) => void;
@@ -115,6 +139,23 @@ interface HudOverlayProps {
   onDismissRevive: () => void;
   onInstantReset: () => void;
   onSelectFoundrySector?: (sector: FoundrySector) => void;
+  onSetFoundryDriftEvent?: (eventId: FoundryDriftEventId) => void;
+  onSelectFoundryDriftSection?: (section: FoundryDriftSectionId) => void;
+  onShowroomPreset?: (preset: ShowroomPreset) => void;
+  onSetGraphicsQuality?: (preset: GraphicsQuality) => void;
+  onSetControlLayout?: (layout: ControlLayout) => void;
+  onSetSteeringSensitivity?: (value: number) => void;
+  onSetReducedShake?: (enabled: boolean) => void;
+  onBuyUpgrade?: (key: UpgradeKey) => void;
+  onClaimDailyObjective?: () => void;
+  onSetTotalLaps?: (laps: LapCountOption) => void;
+  onSetDriftAssist?: (enabled: boolean) => void;
+  onSelectOrBuyDrone?: (id: DroneId) => void;
+  onRepairVehicle?: () => void;
+  onClaimWeeklyChallenge?: () => void;
+  ftueHintFlags?: { steered: boolean; drifted: boolean; boosted: boolean };
+  lastEarnedMedal?: DriftMedal;
+  newBestBadge?: string | null;
   onSlowMoHold: (active: boolean) => void;
   onWatchRewardedAd: () => void;
   onInputChange: (partial: Partial<InputState>) => void;
@@ -125,7 +166,108 @@ export const LEVEL_UNLOCK_COST: Record<LevelId, number> = {
   2: 150,
   3: 300,
   4: 0,
+  5: 0,
+  6: 0,
+  7: 0,
+  8: 0,
+  9: 0,
 };
+
+const TRACK_PREVIEW_GRADIENT: Record<number, string> = {
+  1: 'linear-gradient(155deg, #1b3146 0%, #101d2b 58%, #0a0f15 100%)', // Coastal Breeze
+  2: 'linear-gradient(155deg, #3a2318 0%, #221712 58%, #0b0d11 100%)', // Sunset Canyon
+  3: 'linear-gradient(155deg, #1d2a38 0%, #141d27 58%, #090c11 100%)', // Alpine Hairpins
+  4: 'linear-gradient(155deg, #27323d 0%, #171e26 58%, #090c10 100%)', // Skyline Foundry
+  5: 'linear-gradient(155deg, #2c3138 0%, #1a1f25 58%, #0b0e12 100%)', // Foundry Drift Park (overcast)
+  6: 'linear-gradient(155deg, #112236 0%, #0e1724 58%, #080b10 100%)', // Neon Docks
+  7: 'linear-gradient(155deg, #1c2c26 0%, #131d1a 58%, #090c0e 100%)', // Serpent Mountain
+  8: 'linear-gradient(155deg, #342519 0%, #1e1712 58%, #090b0f 100%)', // Desert Slideway
+  9: 'linear-gradient(155deg, #1e2334 0%, #151924 58%, #080b10 100%)', // Horizon Highway
+};
+
+function TrackSvgPreview({
+  levelId,
+  selected = false,
+}: {
+  levelId: LevelId;
+  selected?: boolean;
+}) {
+  const entry = LEVELS[levelId];
+  if (!entry || entry.waypoints.length < 2) return null;
+  const pts = entry.waypoints;
+  const bg = TRACK_PREVIEW_GRADIENT[levelId] ?? TRACK_PREVIEW_GRADIENT[1];
+  const strokeMain = selected ? '#FFBE0B' : '#CBD5E1';
+  const strokeGlow = selected ? 'rgba(255, 190, 11, 0.25)' : 'rgba(203, 213, 225, 0.14)';
+
+  if (entry.config.isAdventure) {
+    return (
+      <div
+        className="relative w-full h-[76px] overflow-hidden border-b border-white/10"
+        style={{ background: bg }}
+        aria-hidden="true"
+      >
+        <svg viewBox="0 0 180 76" className="w-full h-full">
+          <line x1="0" y1="38" x2="180" y2="38" stroke="rgba(240,242,245,0.06)" strokeWidth="1" />
+          <line x1="60" y1="0" x2="60" y2="76" stroke="rgba(240,242,245,0.05)" strokeWidth="1" />
+          <line x1="120" y1="0" x2="120" y2="76" stroke="rgba(240,242,245,0.05)" strokeWidth="1" />
+          <path d="M 14 60 C 52 58, 72 18, 114 34 S 150 20, 168 16" fill="none" stroke={strokeGlow} strokeWidth="10" strokeLinecap="round" />
+          <path d="M 14 60 C 52 58, 72 18, 114 34 S 150 20, 168 16" fill="none" stroke={strokeMain} strokeWidth="2.8" strokeLinecap="round" strokeDasharray="6 4" />
+          <circle cx="14" cy="60" r="3.5" fill="#FFBE0B" stroke="#080B10" strokeWidth="1.2" />
+          <circle cx="168" cy="16" r="3.5" fill="#00B8D9" stroke="#080B10" strokeWidth="1.2" />
+        </svg>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#171D25] to-transparent" />
+      </div>
+    );
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
+  }
+  const spanX = Math.max(1, maxX - minX);
+  const spanZ = Math.max(1, maxZ - minZ);
+  const pad = 12;
+  const scale = Math.min((180 - pad * 2) / spanX, (76 - pad * 2) / spanZ);
+  const ox = (180 - spanX * scale) / 2;
+  const oz = (76 - spanZ * scale) / 2;
+  const poly = pts
+    .map((p) => `${(ox + (p.x - minX) * scale).toFixed(1)},${(oz + (p.z - minZ) * scale).toFixed(1)}`)
+    .join(' ');
+  const sx = ox + (pts[0].x - minX) * scale;
+  const sz = oz + (pts[0].z - minZ) * scale;
+
+  return (
+    <div
+      className="relative w-full h-[76px] overflow-hidden border-b border-white/10"
+      style={{ background: bg }}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 180 76" className="w-full h-full">
+        <line x1="0" y1="38" x2="180" y2="38" stroke="rgba(240,242,245,0.06)" strokeWidth="1" />
+        <line x1="60" y1="0" x2="60" y2="76" stroke="rgba(240,242,245,0.05)" strokeWidth="1" />
+        <line x1="120" y1="0" x2="120" y2="76" stroke="rgba(240,242,245,0.05)" strokeWidth="1" />
+        <polygon points={poly} fill="none" stroke={strokeGlow} strokeWidth="9" strokeLinejoin="round" />
+        <polygon points={poly} fill="none" stroke={strokeMain} strokeWidth="2.6" strokeLinejoin="round" />
+        {levelId === 5 && (
+          <>
+            {/* Inner Foundry Drift Park layout detail: figure-8 + skidpad circle */}
+            <circle cx="122" cy="37" r="14" fill="none" stroke={strokeMain} strokeOpacity="0.6" strokeWidth="1.6" />
+            <circle cx="122" cy="37" r="4.5" fill="none" stroke={strokeMain} strokeOpacity="0.4" strokeWidth="1" strokeDasharray="2 2" />
+            <path d="M 46 37 C 54 24, 68 24, 76 37 C 84 50, 98 50, 102 37 C 98 24, 84 24, 76 37 C 68 50, 54 50, 46 37 Z" fill="none" stroke={strokeMain} strokeOpacity="0.58" strokeWidth="1.5" />
+          </>
+        )}
+        <rect x={sx - 3} y={sz - 3} width="6" height="6" fill="#FFBE0B" stroke="#080B10" strokeWidth="1.2" transform={`rotate(45 ${sx} ${sz})`} />
+      </svg>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#171D25] to-transparent" />
+    </div>
+  );
+}
 
 function formatMs(ms: number): string {
   const totalSec = Math.max(0, ms / 1000);
@@ -151,9 +293,11 @@ function ordinal(n: number): string {
 
 const DIFFICULTY_TEXT_COLOR: Record<LevelDifficulty, string> = {
   Easy: 'text-emerald-400',
-  Medium: 'text-amber-400',
-  Hard: 'text-rose-400',
-  Stunt: 'text-cyan-400',
+  Medium: 'text-[#FFBE0B]',
+  Hard: 'text-red-400',
+  Stunt: 'text-[#00B8D9]',
+  'Pro Drift': 'text-[#FFBE0B]',
+  Endless: 'text-[#00B8D9]',
 };
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -204,6 +348,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onDismissRevive,
   onInstantReset,
   onSelectFoundrySector,
+  onSetFoundryDriftEvent,
+  onSelectFoundryDriftSection,
+  onShowroomPreset,
+  onSetGraphicsQuality,
+  onSetControlLayout,
+  onSetSteeringSensitivity,
+  onSetReducedShake,
+  onBuyUpgrade,
+  onClaimDailyObjective,
+  onSetTotalLaps,
+  onSetDriftAssist,
+  onSelectOrBuyDrone,
+  onRepairVehicle,
+  onClaimWeeklyChallenge,
+  ftueHintFlags,
+  lastEarnedMedal = 'none',
+  newBestBadge = null,
   onSlowMoHold,
   onWatchRewardedAd,
   onInputChange,
@@ -214,24 +375,44 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const todayKey = getTodayKey();
   const canClaimDaily = saveData.lastLoginDay !== todayKey;
   const nextCrateReward = getDailyCrateReward(canClaimDaily ? (saveData.dailyStreak ?? 0) + 1 : saveData.dailyStreak ?? 1);
+  const dailyObjective = getDailyObjectiveForDate(todayKey);
+  const dailyObjProgress =
+    saveData.dailyObjectiveDate === todayKey ? saveData.dailyObjectiveProgress : 0;
+  const dailyObjClaimed =
+    saveData.dailyObjectiveDate === todayKey ? saveData.dailyObjectiveClaimed : false;
+  const dailyObjReady = !dailyObjClaimed && dailyObjProgress >= dailyObjective.target;
+  const weekKey = getWeekKey();
+  const weeklyChallenge = getWeeklyChallengeForWeek(weekKey);
+  const weeklyProgress =
+    saveData.weeklyChallengeKey === weekKey ? (saveData.weeklyChallengeProgress ?? 0) : 0;
+  const weeklyClaimed =
+    saveData.weeklyChallengeKey === weekKey ? Boolean(saveData.weeklyChallengeClaimed) : false;
+  const weeklyReady = !weeklyClaimed && weeklyProgress >= weeklyChallenge.target;
   const canFinishAnytime =
     telemetry.isArena ||
     telemetry.gameMode === 'free_drive' ||
     telemetry.gameMode === 'traffic' ||
+    telemetry.gameMode === 'drift' ||
+    telemetry.gameMode === 'adventure' ||
     telemetry.gameMode === 'trick';
   const isSoloHud =
     telemetry.isArena ||
     telemetry.gameMode === 'time_trial' ||
     telemetry.gameMode === 'trick' ||
+    telemetry.gameMode === 'drift' ||
+    telemetry.gameMode === 'adventure' ||
     telemetry.gameMode === 'traffic' ||
     telemetry.gameMode === 'free_drive';
+  const maxDamageStage = telemetry.maxDamageStage ?? 3;
+  const compatibleTracks = getLevelsForMode(telemetry.gameMode);
 
   const oneHanded = touchControlsEnabled && saveData.oneHanded;
+  const isCasualAutoAccel = touchControlsEnabled && !oneHanded && saveData.controlLayout !== 'advanced';
   const thumbPointer = React.useRef<number | null>(null);
   const [showDrivingTip, setShowDrivingTip] = React.useState(true);
   const [menuTab, setMenuTab] = React.useState<'circuits' | 'garage'>('circuits');
   const [garageFocus, setGarageFocus] = React.useState<GarageFocusPart>('hero');
-  const [garagePartTab, setGaragePartTab] = React.useState<'car' | 'paint' | 'spoiler' | 'rim' | 'underglow'>('car');
+  const [garagePartTab, setGaragePartTab] = React.useState<'car' | 'tune' | 'paint' | 'spoiler' | 'rim' | 'underglow'>('car');
   const [previewedItem, setPreviewedItem] = React.useState<{
     kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow';
     id: string;
@@ -244,13 +425,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     onGarageFocus(part);
   };
 
-  const switchGaragePartTab = (tab: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow') => {
+  const switchGaragePartTab = (tab: 'car' | 'tune' | 'paint' | 'spoiler' | 'rim' | 'underglow') => {
     if (previewedItem && previewedItem.kind !== tab) {
       setPreviewedItem(null);
       onRevertPreview();
     }
     setGaragePartTab(tab);
-    focusPart(tab === 'car' ? 'hero' : tab);
+    focusPart(tab === 'car' || tab === 'tune' ? 'hero' : tab);
   };
 
   const switchMenuTab = (next: 'circuits' | 'garage') => {
@@ -347,7 +528,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       ? 'Chase'
       : telemetry.cameraMode === 'hood' || telemetry.cameraMode === 'cockpit'
         ? 'Hood'
-        : 'Far';
+        : telemetry.cameraMode === 'far'
+          ? 'Far'
+          : telemetry.cameraMode === 'overview'
+            ? 'Sky'
+            : 'Orbit';
 
   const utilityButtons = (
     <div className="flex items-center gap-1 sm:gap-1.5">
@@ -358,10 +543,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             onPointerDown={() => onSlowMoHold(true)}
             onPointerUp={() => onSlowMoHold(false)}
             onPointerLeave={() => onSlowMoHold(false)}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-[4px] border text-[11px] font-display font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               telemetry.slowMoActive
-                ? 'bg-cyan-400 border-cyan-200 text-slate-950'
-                : 'bg-slate-950/72 border-cyan-400/35 text-cyan-300'
+                ? 'bg-[#00B8D9] border-[#00B8D9] text-[#080B10]'
+                : 'vdp-hud-panel text-[#00B8D9] border-[#00B8D9]/45'
             }`}
             title="Slow-Mo (B)"
           >
@@ -370,14 +555,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </button>
         )}
 
-      {/* Unified compact one-click Respawn [R] + Camera [C] pill */}
-      <div className="flex items-center rounded-full bg-slate-950/72 border border-white/12 p-0.5 shadow-lg">
+      {/* Unified compact Respawn [R] + Camera [C] toolbar */}
+      <div className="vdp-hud-panel flex items-center p-0.5">
         {telemetry.phase === 'racing' && (
           <>
             <button
               type="button"
               onClick={onInstantReset}
-              className="flex items-center gap-1 px-2 py-1 rounded-full hover:bg-white/10 text-[11px] font-semibold text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 px-2 py-1 rounded-[3px] hover:bg-white/10 text-[11px] font-display font-bold uppercase tracking-wider text-[#FFBE0B] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="Respawn Car (R)"
             >
               <RotateCcw className="w-3 h-3" />
@@ -389,13 +574,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <button
           type="button"
           onClick={onToggleCamera}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-full hover:bg-white/10 text-[11px] font-semibold text-slate-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="flex items-center gap-1 px-2.5 py-1 rounded-[3px] hover:bg-white/10 text-[11px] font-display font-bold uppercase tracking-wider text-[#F0F2F5] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           title={touchControlsEnabled ? 'Cycle Camera View' : 'Cycle Camera View (C)'}
         >
-          <Camera className="w-3 h-3 text-sky-400" />
+          <Camera className="w-3 h-3 text-[#00B8D9]" />
           <span>
             {cameraLabel}
-            {!touchControlsEnabled && <span className="text-slate-400 ml-1 font-mono-hud">C</span>}
+            {!touchControlsEnabled && <span className="text-[#A2ACBA] ml-1 font-mono-hud">C</span>}
           </span>
         </button>
       </div>
@@ -403,14 +588,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       <button
         type="button"
         onClick={onToggleMute}
-        className="flex items-center justify-center p-1.5 sm:p-2 rounded-full bg-slate-950/72 hover:bg-slate-900/90 border border-white/12 text-white transition-colors cursor-pointer"
+        className="vdp-hud-panel flex items-center justify-center p-1.5 sm:p-2 hover:bg-[#222A35] text-[#F0F2F5] transition-colors cursor-pointer"
         aria-label={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
         title={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
       >
         {telemetry.audioMuted ? (
-          <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+          <VolumeX className="w-3.5 h-3.5 text-red-400" />
         ) : (
-          <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+          <Volume2 className="w-3.5 h-3.5 text-[#A2ACBA]" />
         )}
       </button>
 
@@ -418,14 +603,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <button
           type="button"
           onClick={onTogglePause}
-          className="flex items-center justify-center p-1.5 sm:p-2 rounded-full bg-slate-950/72 hover:bg-slate-900/90 border border-white/12 text-white transition-colors cursor-pointer"
+          className="vdp-hud-panel flex items-center justify-center p-1.5 sm:p-2 hover:bg-[#222A35] text-[#F0F2F5] transition-colors cursor-pointer"
           aria-label={telemetry.phase === 'paused' ? 'Resume Race' : 'Pause Race'}
           title={touchControlsEnabled ? 'Pause / Resume' : 'Pause / Resume (P)'}
         >
           {telemetry.phase === 'paused' ? (
-            <Play className="w-3.5 h-3.5 text-amber-400" />
+            <Play className="w-3.5 h-3.5 text-[#FFBE0B]" />
           ) : (
-            <Pause className="w-3.5 h-3.5 text-white" />
+            <Pause className="w-3.5 h-3.5 text-[#F0F2F5]" />
           )}
         </button>
       )}
@@ -449,132 +634,204 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <div className="race-header relative flex w-full min-w-0 items-start justify-between gap-2 sm:gap-4">
             {/* Top-Left: Position/Lap (or Arena Stunt Clock & Live Combos) */}
             <div className="race-stats flex min-w-0 flex-1 sm:flex-initial flex-col gap-1 sm:gap-2 scale-[0.84] min-[420px]:scale-[0.9] sm:scale-100 origin-top-left">
-              {telemetry.isArena || telemetry.gameMode === 'trick' ? (
+              {telemetry.isArena || telemetry.gameMode === 'trick' || telemetry.gameMode === 'drift' ? (
                 <div className="flex items-stretch gap-1.5 sm:gap-2">
-                  <div className="bg-slate-950/72 border border-white/12 border-l-2 border-l-cyan-400 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg flex flex-col justify-center shrink-0">
-                    <span className="text-[9px] font-bold tracking-widest text-cyan-300/90 uppercase">
-                      {telemetry.gameMode === 'trick' ? 'Trick' : 'Stunt'}
+                  <div className="vdp-hud-panel vdp-hud-accent-cyan px-2.5 py-1 sm:px-3.5 sm:py-1.5 flex flex-col justify-center shrink-0">
+                    <span className="text-[9px] font-display font-bold tracking-widest text-[#00B8D9] uppercase truncate max-w-[116px] sm:max-w-none">
+                      {telemetry.foundryDriftActive
+                        ? telemetry.foundryDriftEventName ?? 'Foundry Drift'
+                        : telemetry.gameMode === 'drift'
+                          ? 'Drift'
+                          : telemetry.gameMode === 'trick'
+                            ? 'Trick'
+                            : 'Stunt'}
                     </span>
-                    <span className="font-display text-lg sm:text-2xl font-bold italic text-white leading-none font-mono-hud">
-                      {formatClock(telemetry.arenaTimeRemainingMs)}
+                    <span className="font-display text-lg sm:text-2xl font-extrabold text-[#F0F2F5] leading-none font-mono-hud">
+                      {telemetry.foundryDriftActive && telemetry.foundryDriftUnlimited
+                        ? 'FREE'
+                        : formatClock(telemetry.arenaTimeRemainingMs)}
                     </span>
                   </div>
-                  <div className="bg-slate-950/72 border border-white/12 border-l-2 border-l-amber-400 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-lg flex flex-col justify-center min-w-0">
-                    <span className="text-[9px] font-semibold tracking-wider text-slate-400 uppercase truncate max-w-[104px] sm:max-w-none">
-                      {telemetry.gameMode === 'trick'
-                        ? `Goal ${telemetry.trickTargetScore.toLocaleString()}`
-                        : 'Score'}
+                  <div className="vdp-hud-panel vdp-hud-accent-gold px-2.5 py-1 sm:px-3.5 sm:py-1.5 flex flex-col justify-center min-w-0">
+                    <span className="text-[9px] font-display font-bold tracking-wider text-[#A2ACBA] uppercase truncate max-w-[104px] sm:max-w-none">
+                      {telemetry.foundryDriftActive && telemetry.foundryDriftUnlimited
+                        ? 'Best ' + (saveData.bestScore ?? 0).toLocaleString()
+                        : telemetry.gameMode === 'drift'
+                          ? `Gold ${(DRIFT_TRACK_MEDALS[telemetry.levelId]?.gold ?? 10500).toLocaleString()}`
+                          : telemetry.gameMode === 'trick'
+                            ? `Goal ${telemetry.trickTargetScore.toLocaleString()}`
+                            : 'Score'}
                     </span>
-                    <span className="font-display text-base sm:text-2xl font-bold italic text-amber-300 leading-none font-mono-hud">
-                      {(telemetry.airScore + telemetry.driftScore + telemetry.nearMissScore).toLocaleString()}
+                    <span className="font-display text-base sm:text-2xl font-extrabold text-[#FFBE0B] leading-none font-mono-hud">
+                      {(telemetry.gameMode === 'drift'
+                        ? telemetry.driftScore
+                        : telemetry.airScore + telemetry.driftScore + telemetry.nearMissScore
+                      ).toLocaleString()}
                     </span>
                   </div>
                 </div>
               ) : isSoloHud ? (
-                <div className="flex items-stretch gap-1.5 sm:gap-3">
-                  <div className="bg-slate-950/85 border border-amber-400/40 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center shrink-0">
-                    <span className="text-[9px] sm:text-[10px] font-bold tracking-wider text-amber-300 uppercase">
-                      {getModeLabel(telemetry.gameMode, t)}
+                <div className="flex items-stretch gap-1.5 sm:gap-2">
+                  <div className="vdp-hud-panel vdp-hud-accent-gold px-2.5 py-1 sm:px-3.5 sm:py-1.5 flex flex-col justify-center shrink-0">
+                    <span className="text-[9px] sm:text-[10px] font-display font-bold tracking-widest text-[#FFBE0B] uppercase">
+                      {telemetry.gameMode === 'adventure'
+                        ? telemetry.horizonRegion || 'Horizon'
+                        : getModeLabel(telemetry.gameMode, t)}
                     </span>
-                    <span className="font-display text-base sm:text-2xl font-bold text-white leading-none font-mono-hud">
+                    <span className="font-display text-base sm:text-2xl font-extrabold text-[#F0F2F5] leading-none font-mono-hud">
                       {telemetry.gameMode === 'traffic'
                         ? `${telemetry.nearMissCount} Miss`
-                        : `${formatMs(telemetry.totalTimeMs)}`}
+                        : telemetry.gameMode === 'adventure'
+                          ? `${Math.round(telemetry.distanceM ?? 0).toLocaleString()}m`
+                          : `${formatMs(telemetry.totalTimeMs)}`}
                     </span>
                   </div>
-                  <div className="bg-slate-950/85 border border-white/15 rounded-xl px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg flex flex-col justify-center min-w-0">
-                    <span className="text-[9px] sm:text-[11px] font-medium text-slate-400 truncate max-w-[104px] sm:max-w-none">
-                      {telemetry.levelName}
+                  <div className="vdp-hud-panel px-2.5 py-1 sm:px-3.5 sm:py-1.5 flex flex-col justify-center min-w-0">
+                    <span className="text-[9px] sm:text-[10px] font-display font-semibold uppercase tracking-wider text-[#A2ACBA] truncate max-w-[104px] sm:max-w-none">
+                      {telemetry.gameMode === 'adventure' && telemetry.horizonCheckpointM
+                        ? `Next CP ${telemetry.horizonCheckpointM.toLocaleString()}m`
+                        : telemetry.levelName}
                     </span>
-                    <span className="font-display text-base sm:text-2xl font-bold text-sky-300 leading-none font-mono-hud">
+                    <span className="font-display text-base sm:text-2xl font-extrabold text-[#00B8D9] leading-none font-mono-hud">
                       {(telemetry.driftScore + telemetry.airScore + telemetry.nearMissScore).toLocaleString()}
                     </span>
                   </div>
                 </div>
               ) : (
-                <div className="flex items-stretch gap-1.5 sm:gap-3">
-                  <div className="bg-slate-950/85 border border-white/15 rounded-xl px-2 py-1 sm:px-4 sm:py-2.5 shadow-lg flex items-baseline gap-0.5 sm:gap-1.5 shrink-0">
-                    <span className="font-display text-xl sm:text-4xl font-bold italic text-sky-400 leading-none font-mono-hud">
+                <div className="flex items-stretch gap-1.5 sm:gap-2">
+                  <div className="vdp-hud-panel vdp-hud-accent-gold px-2.5 py-1 sm:px-4 sm:py-2 flex items-baseline gap-0.5 sm:gap-1 shrink-0">
+                    <span className="font-display text-2xl sm:text-4xl font-extrabold text-[#FFBE0B] leading-none font-mono-hud">
                       {telemetry.position}
                     </span>
-                    <span className="font-display text-[10px] sm:text-sm font-bold text-slate-300">
+                    <span className="font-display text-[10px] sm:text-xs font-bold text-[#F0F2F5]">
                       {ordinal(telemetry.position)}
                     </span>
-                    <span className="text-[10px] sm:text-xs text-slate-400 font-mono-hud ml-0.5 sm:ml-1">
+                    <span className="text-[10px] sm:text-xs text-[#A2ACBA] font-mono-hud ml-0.5">
                       / {telemetry.totalRacers}
                     </span>
                   </div>
 
-                  <div className="bg-slate-950/85 border border-white/15 rounded-xl px-2 py-1 sm:px-4 sm:py-2.5 shadow-lg flex flex-col justify-center min-w-0">
-                    <span className="text-[9px] sm:text-[11px] font-medium text-slate-400 truncate max-w-[104px] sm:max-w-none">
+                  <div className="vdp-hud-panel px-2.5 py-1 sm:px-4 sm:py-2 flex flex-col justify-center min-w-0">
+                    <span className="text-[9px] sm:text-[10px] font-display font-semibold uppercase tracking-wider text-[#A2ACBA] truncate max-w-[104px] sm:max-w-none">
                       {telemetry.levelName} · Lap
                     </span>
-                    <span className="font-display text-base sm:text-2xl font-bold text-white leading-none font-mono-hud">
+                    <span className="font-display text-base sm:text-2xl font-extrabold text-[#F0F2F5] leading-none font-mono-hud">
                       {telemetry.lap}
-                      <span className="text-slate-400 text-[11px] sm:text-base"> / {telemetry.totalLaps}</span>
+                      <span className="text-[#A2ACBA] text-[11px] sm:text-base"> / {telemetry.totalLaps}</span>
                     </span>
                   </div>
                 </div>
               )}
 
-              <div className="bg-slate-950/80 border border-white/10 rounded-xl px-2 py-1 sm:px-3.5 sm:py-2 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 sm:gap-4 text-[10px] sm:text-xs text-slate-300 font-mono-hud max-w-full">
+              <div className="vdp-hud-panel px-2.5 py-1 sm:px-3.5 sm:py-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 sm:gap-4 text-[10px] sm:text-xs text-[#A2ACBA] font-mono-hud max-w-full">
                 {!telemetry.isArena && telemetry.gameMode !== 'trick' && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1 sm:mr-1.5">Time</span>
-                    <span className="text-white font-bold">{formatMs(telemetry.lapTimeMs)}</span>
+                    <span className="mr-1 uppercase text-[9px] tracking-wider">Time</span>
+                    <span className="text-[#F0F2F5] font-bold">{formatMs(telemetry.lapTimeMs)}</span>
                   </div>
                 )}
                 {telemetry.bestLapMs !== null && !isSoloHud && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1 sm:mr-1.5">Best</span>
+                    <span className="mr-1 uppercase text-[9px] tracking-wider">Best</span>
                     <span className="text-emerald-400 font-bold">{formatMs(telemetry.bestLapMs)}</span>
                   </div>
                 )}
                 {telemetry.driftScore > 0 && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1">Drift</span>
-                    <span className="text-amber-400 font-bold">{telemetry.driftScore}</span>
+                    <span className="mr-1 uppercase text-[9px] tracking-wider">Drift</span>
+                    <span className="text-[#FFBE0B] font-bold">{telemetry.driftScore.toLocaleString()}</span>
                   </div>
                 )}
                 {telemetry.airScore > 0 && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1">Air</span>
-                    <span className="text-cyan-400 font-bold">{telemetry.airScore}</span>
+                    <span className="mr-1 uppercase text-[9px] tracking-wider">Air</span>
+                    <span className="text-[#00B8D9] font-bold">{telemetry.airScore.toLocaleString()}</span>
                   </div>
                 )}
                 {telemetry.nearMissCount > 0 && (
                   <div className="whitespace-nowrap">
-                    <span className="text-slate-400 mr-1">{t.nearMisses}</span>
-                    <span className="text-emerald-300 font-bold">{telemetry.nearMissCount}</span>
+                    <span className="mr-1 uppercase text-[9px] tracking-wider">{t.nearMisses}</span>
+                    <span className="text-emerald-400 font-bold">{telemetry.nearMissCount}</span>
                   </div>
                 )}
                 {telemetry.isArena && (
-                  <div className="whitespace-nowrap flex items-center gap-1 text-amber-300 font-bold">
-                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                  <div className="whitespace-nowrap flex items-center gap-1 text-[#FFBE0B] font-bold">
+                    <Star className="w-3 h-3 fill-[#FFBE0B] text-[#FFBE0B]" />
                     <span>{telemetry.starsCollected}/{telemetry.totalStars}</span>
                   </div>
                 )}
+                {telemetry.gameMode === 'drift' && (
+                  <>
+                    <div className="whitespace-nowrap">
+                      <span className="mr-1 uppercase text-[9px] tracking-wider">Angle</span>
+                      <span className="text-[#F0F2F5] font-bold">{Math.round(telemetry.driftSlipDeg ?? 0)}°</span>
+                    </div>
+                    {(telemetry.driftActivePoints ?? 0) > 0 && (
+                      <div className="whitespace-nowrap">
+                        <span className="mr-1 uppercase text-[9px] tracking-wider">Chain</span>
+                        <span className="text-[#FFBE0B] font-bold">+{Math.round(telemetry.driftActivePoints ?? 0)}</span>
+                      </div>
+                    )}
+                    <div className="whitespace-nowrap">
+                      <span className="mr-1 uppercase text-[9px] tracking-wider">Trn</span>
+                      <span className="text-[#00B8D9] font-bold">{telemetry.driftTransitions ?? 0}</span>
+                    </div>
+                    <div className="whitespace-nowrap">
+                      <span className="mr-1 uppercase text-[9px] tracking-wider">Clip</span>
+                      <span className="text-emerald-400 font-bold">{telemetry.driftClipHits ?? 0}</span>
+                    </div>
+                    <div className="whitespace-nowrap">
+                      <span className={`font-bold uppercase text-[10px] ${telemetry.driftCleanRun === false ? 'text-red-400' : 'text-emerald-400'}`}>
+                        {telemetry.driftCleanRun === false ? 'Dirty' : 'Clean'}
+                      </span>
+                    </div>
+                  </>
+                )}
+                {telemetry.gameMode === 'adventure' && telemetry.horizonDrone && telemetry.horizonDrone !== 'none' && (
+                  <div className="whitespace-nowrap">
+                    <span className="mr-1 uppercase text-[9px] tracking-wider">Drone</span>
+                    <span className="text-[#00B8D9] font-bold uppercase">{telemetry.horizonDrone}</span>
+                  </div>
+                )}
                 {telemetry.damageStage > 0 && (
-                  <div className={`whitespace-nowrap font-bold ${telemetry.damageStage >= 2 ? 'text-rose-400' : 'text-amber-300'}`}>
-                    DMG {telemetry.damageStage}/3
+                  <div className="whitespace-nowrap flex items-center gap-1" title={`Vehicle Damage ${telemetry.damageStage}/${maxDamageStage}`}>
+                    <span className={`text-[9px] font-bold tracking-wider ${telemetry.damageStage >= Math.max(2, maxDamageStage - 1) ? 'text-red-400' : 'text-[#FFBE0B]'}`}>
+                      DMG
+                    </span>
+                    <span className="flex items-center gap-0.5">
+                      {Array.from({ length: maxDamageStage }, (_, idx) => idx + 1).map((lvl) => (
+                        <span
+                          key={lvl}
+                          className={`w-2 h-1.5 rounded-[1px] ${
+                            lvl <= telemetry.damageStage
+                              ? telemetry.damageStage >= maxDamageStage
+                                ? 'bg-red-500'
+                                : telemetry.damageStage >= 2
+                                  ? 'bg-orange-500'
+                                  : 'bg-[#FFBE0B]'
+                              : 'bg-white/15'
+                          }`}
+                        />
+                      ))}
+                    </span>
                   </div>
                 )}
               </div>
 
-              {/* Sleek cornered x1→x10 Combo Badge with hairline gradient decay bar */}
+              {/* Compact Motorsport Combo Counter */}
               {telemetry.currentCombo > 1 && telemetry.comboTimerRatio > 0 && (
-                <div className="self-start bg-slate-950/76 border border-white/12 border-l-2 border-l-amber-400 rounded-md px-2.5 py-1 shadow-md min-w-[92px] sm:min-w-[118px]">
+                <div className="self-start vdp-hud-panel vdp-hud-accent-gold px-2.5 py-1 min-w-[96px] sm:min-w-[122px]">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300/80">
+                    <span className="text-[9px] font-display font-bold uppercase tracking-widest text-[#A2ACBA]">
                       Combo
                     </span>
-                    <span className="font-display text-sm sm:text-base font-bold italic text-amber-300 font-mono-hud leading-none">
+                    <span className="font-display text-sm sm:text-base font-extrabold text-[#FFBE0B] font-mono-hud leading-none">
                       x{telemetry.currentCombo}
                     </span>
                   </div>
-                  <div className="mt-1 w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                  <div className="mt-1 vdp-meter-track">
                     <div
-                      className="h-full bg-gradient-to-r from-amber-400 via-orange-400 to-rose-500 origin-left"
+                      className="vdp-meter-fill bg-[#FFBE0B]"
                       style={{ transform: `scaleX(${telemetry.comboTimerRatio})` }}
                     />
                   </div>
@@ -583,12 +840,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
               {/* Compact Active Mission Badge */}
               {activeMission && telemetry.phase === 'racing' && (
-                <div className="self-start bg-slate-950/80 border border-sky-400/35 rounded-lg px-2.5 py-1 flex items-center gap-2 text-[10px] sm:text-[11px]">
-                  <Target className="w-3 h-3 text-sky-400 shrink-0" />
-                  <span className="text-slate-200 font-semibold truncate max-w-[165px]">
+                <div className="self-start vdp-hud-panel vdp-hud-accent-cyan px-2.5 py-1 flex items-center gap-2 text-[10px] sm:text-[11px]">
+                  <Target className="w-3 h-3 text-[#00B8D9] shrink-0" />
+                  <span className="text-[#F0F2F5] font-semibold truncate max-w-[165px]">
                     {activeMission.label}
                   </span>
-                  <span className="font-mono-hud text-amber-300 font-bold shrink-0">
+                  <span className="font-mono-hud text-[#FFBE0B] font-bold shrink-0">
                     +{activeMission.rewardCredits} CR
                   </span>
                 </div>
@@ -598,10 +855,42 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <button
                   type="button"
                   onClick={onFinishArena}
-                  className="pointer-events-auto self-start rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] sm:text-xs px-3 py-1 transition-colors cursor-pointer shadow-md"
+                  className="pointer-events-auto self-start vdp-btn-primary text-[11px] sm:text-xs px-3 py-1.5"
                 >
                   {t.bankAndExit}
                 </button>
+              )}
+
+              {telemetry.foundryDriftActive && telemetry.phase === 'racing' && (
+                <div className="pointer-events-auto self-start flex flex-col gap-1">
+                  {telemetry.foundryDriftObjective && (
+                    <div className="vdp-hud-panel text-[10px] text-[#F0F2F5] px-2.5 py-0.5 max-w-[260px] truncate">
+                      {telemetry.foundryDriftObjective}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Foundry Drift Sections">
+                    {(
+                      [
+                        { id: 'outer', label: 'Outer' },
+                        { id: 'figure_eight', label: 'Fig-8' },
+                        { id: 's_bend', label: 'S-Bend' },
+                        { id: 'skidpad', label: 'Skidpad' },
+                      ] as Array<{ id: FoundryDriftSectionId; label: string }>
+                    ).map((sec) => {
+                      const active = (telemetry.foundryDriftSection ?? 'outer') === sec.id;
+                      return (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          onClick={() => onSelectFoundryDriftSection?.(sec.id)}
+                          className={`vdp-mode-btn px-2 py-0.5 text-[10px] ${active ? 'is-active' : ''}`}
+                        >
+                          {sec.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               )}
 
               {telemetry.isArena && telemetry.phase === 'racing' && (
@@ -647,6 +936,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               ref={minimapRef}
               trackOutline={trackOutline}
               trackLengthKm={telemetry.trackLengthKm}
+              isArena={telemetry.isArena}
+              foundrySector={telemetry.foundrySector}
             />
 
             {utilityButtons}
@@ -656,109 +947,78 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
         {/* Center Dynamic Alerts — strictly separated below top cards & Chase [C] button on every viewport */}
         <div className="pointer-events-none flex w-full flex-col items-center gap-1.5 px-2 mt-1 sm:mt-2 pt-0.5">
-          {/* Subtle translucent Arena Ring Direction Pointer */}
+          {/* Subtle Arena Ring Direction Pointer */}
           {telemetry.phase === 'racing' &&
             telemetry.isArena &&
             !telemetry.isRespawning &&
             telemetry.nextRingAngle != null &&
             telemetry.nextRingDist != null && (
-              <div className="flex items-center gap-1.5 rounded-full bg-slate-950/68 border border-white/12 px-2.5 py-0.5 shadow-md text-[10px] sm:text-[11px] font-mono-hud">
+              <div className="vdp-hud-panel flex items-center gap-1.5 px-2.5 py-0.5 text-[10px] sm:text-[11px] font-mono-hud">
                 <Navigation
-                  className="w-3 h-3 text-cyan-300 transition-transform duration-75"
+                  className="w-3 h-3 text-[#00B8D9] transition-transform duration-75"
                   style={{ transform: `rotate(${(-telemetry.nextRingAngle * 180) / Math.PI}deg)` }}
                 />
-                <span className="text-cyan-200/90 font-semibold tracking-wider uppercase">Ring</span>
-                <span className="text-white font-bold">{telemetry.nextRingDist}m</span>
+                <span className="text-[#A2ACBA] font-display font-bold tracking-wider uppercase">Ring</span>
+                <span className="text-[#F0F2F5] font-bold">{telemetry.nextRingDist}m</span>
               </div>
             )}
 
           {telemetry.phase === 'countdown' && (
-            <div className="mt-4 sm:mt-8 bg-slate-950/90 border border-sky-400/50 rounded-2xl px-8 sm:px-10 py-4 sm:py-5 shadow-2xl text-center">
-              <div className="text-xs font-medium tracking-widest text-sky-300 mb-1">
-                Level {telemetry.levelId} · {telemetry.levelName}
+            <div className="vdp-hud-panel vdp-hud-accent-gold mt-4 sm:mt-8 px-10 py-5 text-center vdp-enter">
+              <div className="text-[11px] font-display font-bold uppercase tracking-widest text-[#A2ACBA] mb-1">
+                {telemetry.levelName}
               </div>
-              <div className="font-display text-6xl sm:text-7xl font-bold italic text-white leading-none font-mono-hud">
-                {telemetry.countdownValue > 0 ? telemetry.countdownValue : 'GO!'}
+              <div className="font-display text-6xl sm:text-7xl font-extrabold text-[#FFBE0B] leading-none font-mono-hud">
+                {telemetry.countdownValue > 0 ? telemetry.countdownValue : 'GO'}
               </div>
             </div>
           )}
 
           {telemetry.phase === 'racing' && telemetry.isRespawning && (
-            <div className="bg-rose-950/90 border border-rose-500/70 rounded-xl px-4 sm:px-5 py-2 text-center shadow-xl">
-              <div className="font-display text-sm sm:text-lg font-bold text-rose-200">
-                Crash Impact · Respawning onto Track ({telemetry.respawnTimer.toFixed(1)}s)
+            <div className="vdp-hud-panel border-red-500/70 px-4 sm:px-5 py-2 text-center vdp-enter">
+              <div className="font-display text-sm sm:text-base font-bold uppercase tracking-wider text-red-400">
+                Crash Impact · Respawning ({telemetry.respawnTimer.toFixed(1)}s)
               </div>
             </div>
           )}
 
           {telemetry.phase === 'racing' && !telemetry.isRespawning && telemetry.isOffTrack && (
-            <div className="bg-amber-950/90 border border-amber-500/70 rounded-xl px-3.5 py-1.5 text-[11px] sm:text-xs font-semibold text-amber-200 shadow-lg">
-              Off-Track Dirt · Speed Reduced -45%
+            <div className="vdp-hud-panel border-[#FFBE0B]/60 px-3.5 py-1 text-[11px] font-display font-bold uppercase tracking-wider text-[#FFBE0B]">
+              Off Track · Reduced Speed
             </div>
           )}
 
           {telemetry.phase === 'racing' &&
             !telemetry.isRespawning &&
             telemetry.sharpTurnAlert && (
-              <div className="bg-slate-950/90 border border-amber-400/80 rounded-xl px-3.5 py-1.5 flex items-center gap-1.5 shadow-lg">
+              <div className="vdp-hud-panel border-red-500/65 px-3.5 py-1 flex items-center gap-1.5">
                 {telemetry.sharpTurnAlert === 'left' ? (
-                  <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
+                  <ChevronLeft className="w-4 h-4 text-red-400" />
                 ) : null}
-                <span className="font-display text-xs sm:text-sm font-bold tracking-wider text-amber-300">
-                  {telemetry.sharpTurnAlert === 'left' ? 'Sharp Left Ahead' : 'Sharp Right Ahead'}
+                <span className="font-display text-xs sm:text-sm font-bold uppercase tracking-wider text-red-400">
+                  {telemetry.sharpTurnAlert === 'left' ? 'Sharp Left' : 'Sharp Right'}
                 </span>
                 {telemetry.sharpTurnAlert === 'right' ? (
-                  <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
+                  <ChevronRight className="w-4 h-4 text-red-400" />
                 ) : null}
               </div>
             )}
 
           {telemetry.phase === 'racing' && telemetry.isAirborne && (
-            <div className="bg-cyan-950/90 border border-cyan-400/70 rounded-xl px-4 py-1.5 text-[11px] sm:text-xs font-bold tracking-wide text-cyan-200 shadow-lg flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
-              <span>AIR TIME {telemetry.airTime.toFixed(1)}s{telemetry.currentCombo > 1 ? ` · x${telemetry.currentCombo}` : ''}</span>
+            <div className="vdp-hud-panel border-[#00B8D9]/65 px-4 py-1 text-[11px] sm:text-xs font-display font-bold uppercase tracking-wider text-[#00B8D9]">
+              Air Time {telemetry.airTime.toFixed(1)}s{telemetry.currentCombo > 1 ? ` · x${telemetry.currentCombo}` : ''}
             </div>
           )}
 
           {telemetry.phase === 'racing' && !telemetry.isAirborne && telemetry.stuntBanner && (
-            <div className="bg-slate-950/90 border border-amber-400/75 rounded-xl px-4 py-1.5 text-xs sm:text-sm font-display font-bold tracking-wide text-amber-300 shadow-xl">
+            <div className="vdp-hud-panel border-[#FFBE0B]/70 px-4 py-1 text-xs sm:text-sm font-display font-extrabold uppercase tracking-wider text-[#FFBE0B] vdp-enter">
               {telemetry.stuntBanner}
             </div>
           )}
 
           {telemetry.phase === 'racing' && telemetry.isDrifting && !telemetry.isAirborne && (
-            <div className="bg-sky-950/85 border border-sky-400/60 rounded-xl px-3.5 py-1.5 text-[11px] sm:text-xs font-bold tracking-wide text-sky-200 shadow-lg">
-              Powerslide Drift{telemetry.currentCombo > 1 ? ` x${telemetry.currentCombo}` : ''} · Charging Nitro
-            </div>
-          )}
-
-          {/* Optional Once-Per-Run Repair & Keep Combo Card */}
-          {telemetry.phase === 'racing' && telemetry.showReviveCard && telemetry.reviveAvailable && (
-            <div className="pointer-events-auto fixed bottom-32 left-1/2 -translate-x-1/2 z-[70] bg-slate-950/95 border border-rose-500/75 rounded-2xl px-5 py-3.5 shadow-2xl flex flex-col items-center gap-2.5">
-              <div className="flex items-center gap-2 text-rose-400 font-display text-base font-bold">
-                <ShieldAlert className="w-5 h-5" />
-                <span>{t.repairTitle}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {rewardedAdsSupported && (
-                  <button
-                    type="button"
-                    disabled={rewardAdLoading}
-                    onClick={onWatchReviveAd}
-                    className="rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs sm:text-sm px-4 py-2 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Tv className="w-4 h-4" />
-                    <span>{t.repairBtn}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onDismissRevive}
-                  className="rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs px-3 py-2 cursor-pointer"
-                >
-                  {t.skipBtn}
-                </button>
-              </div>
+            <div className="vdp-hud-panel border-[#00B8D9]/45 px-3.5 py-1 text-[11px] font-display font-bold uppercase tracking-wider text-[#F0F2F5]">
+              Drift Active{telemetry.currentCombo > 1 ? ` · x${telemetry.currentCombo}` : ''} · <span className="text-[#00B8D9]">Nitro Charging</span>
             </div>
           )}
         </div>
@@ -771,83 +1031,98 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="garage-showroom pointer-events-none fixed left-0 top-0 right-0 lg:right-[364px] bottom-[42dvh] lg:bottom-0 flex flex-col justify-between p-3 sm:p-4 lg:p-5">
             {/* Top-left floating compact showroom header */}
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 shadow-xl">
+              <div className="pointer-events-auto vdp-hud-panel flex flex-wrap items-center gap-2.5 px-3 py-2">
                 <button
                   type="button"
                   onClick={() => switchMenuTab('circuits')}
-                  className="flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/10 px-2.5 py-1 text-[11px] font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
+                  className="vdp-btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] font-display uppercase tracking-wider whitespace-nowrap"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>{t.tracksTab}</span>
                 </button>
-                <span className="font-display text-sm font-bold tracking-wide text-white hidden sm:inline">
-                  Velocity Drift Pro
+                <span className="vdp-wordmark text-sm hidden sm:inline-flex">
+                  <span className="vdp-wordmark-mark" aria-hidden="true" />
+                  <span>Velocity Drift Pro</span>
                 </span>
-                <div className="flex items-center gap-1 text-xs font-mono-hud text-amber-300 font-bold whitespace-nowrap">
-                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+                <span className="h-3.5 w-px bg-white/15 hidden sm:inline-block" />
+                <div className="flex items-center gap-1 text-xs font-mono-hud text-[#FFBE0B] font-bold whitespace-nowrap">
+                  <Coins className="w-3.5 h-3.5 text-[#FFBE0B]" />
                   <span>{saveData.coins.toLocaleString()} CR</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => onSetTimeOfDay(telemetry.timeOfDay === 'day' ? 'night' : 'day')}
-                  className={`flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    telemetry.timeOfDay === 'night'
-                      ? 'bg-indigo-950/90 border-indigo-400/70 text-indigo-200'
-                      : 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                  }`}
+                  className="vdp-btn-secondary flex items-center gap-1 px-2 py-1 text-[11px] font-display uppercase tracking-wider whitespace-nowrap"
                 >
                   {telemetry.timeOfDay === 'night' ? (
-                    <Moon className="w-3 h-3 text-indigo-300" />
+                    <Moon className="w-3 h-3 text-[#00B8D9]" />
                   ) : (
-                    <Sun className="w-3 h-3 text-amber-300" />
+                    <Sun className="w-3 h-3 text-[#FFBE0B]" />
                   )}
                   <span>{telemetry.timeOfDay === 'night' ? t.night : t.day}</span>
                 </button>
               </div>
 
-              {/* Compact showroom camera angle helper / drag hint */}
-              <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl bg-slate-950/82 border border-white/12 px-2.5 py-1.5 text-[11px] text-slate-300 shadow-lg">
-                <Rotate3d className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="hidden sm:inline whitespace-nowrap">Drag to orbit</span>
+              {/* Compact showroom camera-control toolbar */}
+              <div className="pointer-events-auto vdp-hud-panel flex flex-wrap items-center gap-1 px-2 py-1.5 text-[10px]">
+                <Rotate3d className="w-3.5 h-3.5 text-[#00B8D9] shrink-0 mr-0.5" />
+                {([
+                  ['three_quarter', '3/4'],
+                  ['front', 'Front'],
+                  ['rear', 'Rear'],
+                  ['side', 'Side'],
+                  ['top', 'Top'],
+                ] as Array<[ShowroomPreset, string]>).map(([preset, label]) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => onShowroomPreset?.(preset)}
+                    className="vdp-mode-btn px-2 py-1 text-[10px]"
+                  >
+                    {label}
+                  </button>
+                ))}
                 <button
                   type="button"
                   onClick={() => focusPart('hero')}
-                  className={`ml-0.5 rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                    garageFocus === 'hero'
-                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
-                      : 'bg-slate-800/80 text-slate-300 hover:text-white border border-white/10'
-                  }`}
+                  className={`vdp-mode-btn ml-0.5 px-2 py-1 text-[10px] ${garageFocus === 'hero' ? 'is-active' : ''}`}
                 >
-                  Reset View
+                  Reset
                 </button>
               </div>
             </div>
 
-            {/* Bottom-left (desktop vertical card) / compact horizontal 3-col strip (portrait) */}
+            {/* Bottom-left Vehicle Specifications Panel */}
             <div className="pointer-events-none flex items-end justify-between gap-2">
-              <div className="garage-specs w-full max-w-full sm:max-w-[340px] lg:max-w-[235px] rounded-xl bg-slate-950/88 border border-white/15 px-3 py-2 lg:py-2.5 shadow-xl">
-                <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                  <span className="text-white truncate">{activeCarSpec.name}</span>
-                  <span className="text-cyan-300 shrink-0">
+              <div className="garage-specs vdp-hud-panel vdp-hud-accent-gold w-full max-w-full sm:max-w-[340px] lg:max-w-[244px] px-3.5 py-2.5">
+                <div className="flex items-baseline justify-between gap-2 mb-2">
+                  <span className="font-display text-sm font-extrabold uppercase tracking-wide text-[#F0F2F5] truncate">
+                    {activeCarSpec.name}
+                  </span>
+                  <span className="font-display text-[10px] font-bold uppercase tracking-wider text-[#00B8D9] shrink-0">
                     {previewedItem ? 'Preview' : activeCarSpec.carClass}
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-2.5 lg:grid-cols-1 lg:gap-2">
                   {(
                     [
-                      { label: 'Top Speed', value: carStats.topSpeed, barClass: 'bg-sky-400' },
-                      { label: 'Drift Grip', value: carStats.driftGrip, barClass: 'bg-amber-400' },
-                      { label: 'Nitro Boost', value: carStats.nitroBoost, barClass: 'bg-cyan-300' },
+                      { label: 'Top Speed', value: carStats.topSpeed, barClass: 'bg-[#00B8D9]' },
+                      { label: 'Drift Grip', value: carStats.driftGrip, barClass: 'bg-[#FFBE0B]' },
+                      { label: 'Nitro Boost', value: carStats.nitroBoost, barClass: 'bg-[#F0F2F5]' },
                     ] as const
                   ).map((stat) => (
                     <div key={stat.label} className="space-y-1 min-w-0">
                       <div className="flex items-center justify-between gap-1 text-[10px] lg:text-[11px] leading-none">
-                        <span className="font-semibold text-slate-200 truncate">{stat.label}</span>
-                        <span className="font-mono-hud tabular-nums font-bold text-white shrink-0">{stat.value}</span>
+                        <span className="font-display font-semibold uppercase tracking-wider text-[#A2ACBA] truncate">
+                          {stat.label}
+                        </span>
+                        <span className="font-mono-hud font-bold text-[#F0F2F5] shrink-0">
+                          {stat.value}
+                        </span>
                       </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div className="vdp-meter-track">
                         <div
-                          className={`h-full w-full origin-left transition-transform duration-300 ease-out ${stat.barClass}`}
+                          className={`vdp-meter-fill ${stat.barClass}`}
                           style={{ transform: `scaleX(${Math.max(0.05, stat.value / 100)})` }}
                         />
                       </div>
@@ -856,8 +1131,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               </div>
               {trialLabel && (
-                <div className="hidden sm:flex items-center gap-1.5 rounded-xl bg-cyan-950/90 border border-cyan-400/50 px-3 py-1.5 text-[11px] font-bold text-cyan-200 shadow-lg whitespace-nowrap">
-                  <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                <div className="hidden sm:flex items-center gap-1.5 vdp-hud-panel border-[#00B8D9]/55 px-3 py-1.5 text-[11px] font-display font-bold uppercase tracking-wider text-[#00B8D9] whitespace-nowrap">
                   <span>1-Race Trial: {trialLabel}</span>
                 </div>
               )}
@@ -865,22 +1139,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
 
           {/* Right-Docked Desktop Customization Panel / Compact Portrait Bottom Drawer */}
-          <aside className="garage-aside pointer-events-auto flex w-full max-h-[42dvh] flex-col rounded-t-2xl border border-b-0 border-white/15 bg-slate-950/92 shadow-2xl lg:h-full lg:max-h-full lg:w-[364px] lg:rounded-none lg:rounded-l-2xl lg:border-y-0 lg:border-r-0">
-            {/* Compact drawer header & camera focus tabs */}
+          <aside className="garage-aside pointer-events-auto flex w-full max-h-[42dvh] flex-col bg-[#0E131A]/95 border border-b-0 border-white/12 shadow-2xl lg:h-full lg:max-h-full lg:w-[364px] lg:border-y-0 lg:border-r-0 lg:border-l">
+            {/* Compact drawer header & part tabs */}
             <div className="shrink-0 border-b border-white/10 px-3.5 pt-2.5 pb-2.5 lg:px-4 lg:pt-4">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-1.5 bg-slate-900/90 border border-white/10 rounded-xl p-0.5">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="vdp-tab-group">
                   <button
                     type="button"
                     onClick={() => switchMenuTab('circuits')}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    className="vdp-tab px-3 py-1 text-[11px]"
                   >
                     {t.tracksTab}
                   </button>
                   <button
                     type="button"
                     onClick={() => switchMenuTab('garage')}
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="vdp-tab is-active px-3 py-1 text-[11px] flex items-center gap-1"
                   >
                     <Wrench className="w-3 h-3" />
                     <span>{t.garageTab}</span>
@@ -889,22 +1163,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <button
                   type="button"
                   onClick={onToggleMute}
-                  className="flex items-center justify-center p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-white transition-colors cursor-pointer"
+                  className="vdp-btn-secondary flex items-center justify-center p-1.5"
                   aria-label={telemetry.audioMuted ? 'Unmute Audio' : 'Mute Audio'}
                 >
                   {telemetry.audioMuted ? (
-                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                    <VolumeX className="w-3.5 h-3.5 text-red-400" />
                   ) : (
-                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <Volume2 className="w-3.5 h-3.5 text-[#A2ACBA]" />
                   )}
                 </button>
               </div>
 
-              {/* Clean Build-A-Car Style Part-Tab Bar (CARS, PAINT, WING, RIMS, GLOW) */}
-              <div className="grid grid-cols-5 gap-1" role="tablist" aria-label="Garage part categories">
+              {/* Clean Motorsport Part-Tab Bar (CARS, TUNE, PAINT, WING, RIMS, GLOW) */}
+              <div className="grid grid-cols-6 gap-1" role="tablist" aria-label="Garage part categories">
                 {(
                   [
                     { id: 'car', label: 'CARS' },
+                    { id: 'tune', label: 'TUNE' },
                     { id: 'paint', label: 'PAINT' },
                     { id: 'spoiler', label: 'WING' },
                     { id: 'rim', label: 'RIMS' },
@@ -919,11 +1194,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       role="tab"
                       aria-selected={active}
                       onClick={() => switchGaragePartTab(tab.id)}
-                      className={`rounded-xl py-2 text-[10px] font-black tracking-wider border transition-all cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-amber-400 border-amber-300 text-slate-950 shadow-md'
-                          : 'bg-slate-900/85 border-white/12 text-slate-300 hover:text-white hover:border-white/30'
-                      }`}
+                      className={`vdp-mode-btn py-2 text-[10px] ${active ? 'is-active' : ''}`}
                     >
                       {tab.label}
                     </button>
@@ -934,15 +1205,15 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
             {/* Active Category Items (zero clutter, immediate 3D bolt-on swap) */}
             <div className="flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 space-y-3 lg:px-4">
-              {/* Try-Before-You-Buy Live Preview Action Card for locked WING / RIMS / GLOW */}
+              {/* Live Preview Action Panel for locked items */}
               {previewedItem && previewedItem.kind !== 'paint' && (
-                <div className="flex flex-col gap-2 bg-cyan-950/80 border border-cyan-400/55 rounded-xl px-3 py-2.5 text-xs shadow-lg">
+                <div className="flex flex-col gap-2 bg-[#142430] border border-[#00B8D9]/60 rounded-[4px] px-3 py-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                      <div className="text-[9px] font-display font-bold uppercase tracking-widest text-[#00B8D9]">
                         Live Preview
                       </div>
-                      <div className="text-white font-bold truncate">
+                      <div className="font-display text-sm font-bold text-[#F0F2F5] truncate">
                         {previewedItem.name}
                       </div>
                     </div>
@@ -952,7 +1223,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                         setPreviewedItem(null);
                         onRevertPreview();
                       }}
-                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-900/90 border border-white/15 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                      className="vdp-btn-secondary text-[10px] px-2 py-1 shrink-0"
                     >
                       Revert
                     </button>
@@ -968,40 +1239,40 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                         else onSelectOrBuyUnderglow(previewedItem.id as UnderglowId);
                         setPreviewedItem(null);
                       }}
-                      className={`w-full px-3 py-2 rounded-lg font-extrabold text-[11px] flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                      className={`w-full px-3 py-2 rounded-[4px] font-display font-bold uppercase tracking-wider text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                         saveData.coins >= previewedItem.cost
-                          ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
-                          : 'bg-slate-800/80 border border-white/10 text-slate-400 cursor-not-allowed'
+                          ? 'bg-[#FFBE0B] hover:bg-[#FFD147] text-[#080B10] cursor-pointer'
+                          : 'bg-[#222A35] border border-white/10 text-[#768294] cursor-not-allowed'
                       }`}
                     >
                       <Lock className="w-3 h-3 shrink-0" />
-                      <span>Unlock — {previewedItem.cost} CR</span>
+                      <span>Unlock · {previewedItem.cost.toLocaleString()} CR</span>
                     </button>
                     {rewardedAdsSupported && (
                       <button
                         type="button"
                         disabled={rewardAdLoading}
                         onClick={() => onTrialGarageItem(previewedItem.kind, previewedItem.id)}
-                        className="w-full px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        className="vdp-btn-secondary w-full px-3 py-1.5 text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
-                        <Tv className="w-3.5 h-3.5 shrink-0" />
-                        <span>Watch Ad — Free 1-Race Trial</span>
+                        <Tv className="w-3.5 h-3.5 text-[#00B8D9] shrink-0" />
+                        <span>Watch Ad · 1-Race Trial</span>
                       </button>
                     )}
                   </div>
                 </div>
               )}
 
-              {/* CARS Tab — Selectable 8-Car Roster with live 3D showroom swap */}
+              {/* CARS Tab — Premium Vehicle Collection Roster */}
               {garagePartTab === 'car' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
-                      8-Car Roster
+                    <span className="text-[11px] font-display font-bold tracking-widest text-[#A2ACBA] uppercase">
+                      Vehicle Collection ({CAR_ROSTER.length})
                     </span>
-                    <span className="text-[10px] text-slate-400">Tap to inspect</span>
+                    <span className="text-[10px] text-[#768294]">Select to showcase</span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {CAR_ROSTER.map((car) => {
                       const unlocked = unlockedCars.includes(car.id);
                       const equipped = equippedCar === car.id;
@@ -1021,44 +1292,41 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                               setPreviewedItem({ kind: 'car', id: car.id, name: car.name, cost: car.cost });
                             }
                           }}
-                          className={`w-full rounded-xl px-3 py-2.5 border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                          className={`vdp-roster-item w-full px-3 py-2 text-left ${
                             isPreview
-                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
+                              ? 'is-preview'
                               : equipped && !previewedItem
-                              ? 'bg-sky-950/90 border-sky-400 text-white'
-                              : unlocked
-                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
-                              : canBuy
-                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
-                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                                ? 'is-equipped'
+                                : ''
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-extrabold truncate">{car.name}</span>
-                                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                              <div className="flex items-baseline gap-2">
+                                <span className="font-display text-sm font-extrabold tracking-wide text-[#F0F2F5] truncate">
+                                  {car.name}
+                                </span>
+                                <span className="text-[10px] font-display font-semibold uppercase tracking-wider text-[#768294] shrink-0">
                                   {car.carClass}
                                 </span>
                               </div>
-                              <div className="text-[10px] text-slate-400 truncate">{car.subtitle}</div>
                             </div>
                             <span className="text-[10px] font-mono-hud font-bold shrink-0">
                               {isPreview ? (
-                                <span className="text-cyan-300">Preview</span>
+                                <span className="text-[#00B8D9] uppercase">Preview</span>
                               ) : equipped ? (
-                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                                <span className="text-[#FFBE0B] flex items-center gap-0.5 uppercase"><Check className="w-3 h-3" /> {t.equipped}</span>
                               ) : unlocked ? (
-                                <span className="text-slate-400">{t.owned}</span>
+                                <span className="text-[#A2ACBA] uppercase">{t.owned}</span>
                               ) : (
-                                <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{car.cost.toLocaleString()} CR</span>
+                                <span className={canBuy ? 'text-[#FFBE0B]' : 'text-[#768294]'}>{car.cost.toLocaleString()} CR</span>
                               )}
                             </span>
                           </div>
-                          <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[9px] font-mono-hud text-slate-400">
-                            <span>SPD <strong className="text-sky-300">{car.baseStats.topSpeed}</strong></span>
-                            <span>DRF <strong className="text-amber-300">{car.baseStats.driftGrip}</strong></span>
-                            <span>NTR <strong className="text-cyan-300">{car.baseStats.nitroBoost}</strong></span>
+                          <div className="mt-1.5 flex items-center gap-3 text-[10px] font-mono-hud text-[#768294]">
+                            <span>SPD <strong className="text-[#F0F2F5]">{car.baseStats.topSpeed}</strong></span>
+                            <span>DRF <strong className="text-[#FFBE0B]">{car.baseStats.driftGrip}</strong></span>
+                            <span>NTR <strong className="text-[#00B8D9]">{car.baseStats.nitroBoost}</strong></span>
                           </div>
                         </button>
                       );
@@ -1067,16 +1335,74 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               )}
 
-              {/* PAINT Tab — Always free to equip immediately */}
+              {/* TUNE Tab — Balanced Performance Upgrades */}
+              {garagePartTab === 'tune' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-display font-bold tracking-widest text-[#A2ACBA] uppercase">
+                      Performance Tuning
+                    </span>
+                    <span className="text-[10px] font-mono-hud text-[#FFBE0B]">Credits</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {UPGRADE_SPECS.map((spec) => {
+                      const level = saveData.upgrades?.[spec.key] ?? 0;
+                      const cost = getUpgradeCost(spec.key, level);
+                      const isMax = cost === null;
+                      const canAfford = cost !== null && saveData.coins >= cost;
+                      return (
+                        <div
+                          key={spec.key}
+                          className="vdp-surface px-3 py-2.5 flex items-center justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-display text-sm font-bold text-[#F0F2F5]">{spec.label}</span>
+                              <span className="text-[10px] font-mono-hud text-[#A2ACBA]">
+                                LV {level}/{spec.maxLevel}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#768294] mb-1.5 truncate">{spec.subtitle}</div>
+                            <div className="flex items-center gap-1">
+                              {[0, 1, 2].map((pip) => (
+                                <span
+                                  key={pip}
+                                  className={`h-[4px] flex-1 rounded-[1px] ${
+                                    pip < level ? 'bg-[#FFBE0B]' : 'bg-white/12'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isMax || !canAfford}
+                            onClick={() => onBuyUpgrade?.(spec.key)}
+                            className={`shrink-0 rounded-[4px] px-2.5 py-2 text-[10px] font-mono-hud font-bold transition-colors ${
+                              isMax
+                                ? 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-400 cursor-default'
+                                : canAfford
+                                  ? 'bg-[#FFBE0B] hover:bg-[#FFD147] text-[#080B10] cursor-pointer'
+                                  : 'bg-[#222A35] border border-white/10 text-[#768294] cursor-not-allowed'
+                            }`}
+                          >
+                            {isMax ? 'MAX' : `${cost} CR`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* PAINT Tab */}
               {garagePartTab === 'paint' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
+                    <span className="text-[11px] font-display font-bold tracking-widest text-[#A2ACBA] uppercase">
                       Body Paint
                     </span>
-                    <span className="text-[10px] font-bold text-emerald-400">
-                      All Free
-                    </span>
+                    <span className="text-[10px] font-semibold text-emerald-400">Free</span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {PAINT_FINISHES.map((p) => {
@@ -1090,23 +1416,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                             setPreviewedItem(null);
                             onSelectOrBuyPaint(p.id);
                           }}
-                          className={`rounded-xl px-2.5 py-2.5 border text-left flex items-center gap-2 transition-all active:scale-[0.97] cursor-pointer ${
-                            equipped
-                              ? 'bg-sky-950/90 border-sky-400 text-white shadow-md'
-                              : 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
+                          className={`vdp-roster-item px-2.5 py-2 text-left flex items-center gap-2 ${
+                            equipped ? 'is-equipped' : ''
                           }`}
                         >
                           <span
-                            className="w-6 h-6 rounded-full border border-white/45 shrink-0 shadow-inner"
+                            className="w-5 h-5 rounded-[3px] border border-white/30 shrink-0"
                             style={{ backgroundColor: p.swatchHex }}
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-semibold truncate">{p.name}</div>
-                            <div className="text-[10px] font-mono-hud flex items-center gap-1">
+                            <div className="text-[11px] font-semibold text-[#F0F2F5] truncate">{p.name}</div>
+                            <div className="text-[9px] font-mono-hud flex items-center gap-1">
                               {equipped ? (
-                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                                <span className="text-[#FFBE0B] uppercase flex items-center gap-0.5"><Check className="w-2.5 h-2.5" /> {t.equipped}</span>
                               ) : (
-                                <span className="text-emerald-400">Free</span>
+                                <span className="text-[#768294]">Free</span>
                               )}
                             </div>
                           </div>
@@ -1117,16 +1441,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               )}
 
-              {/* WING Tab — Rear Spoiler Styles with live try-before-you-buy swap */}
+              {/* WING Tab */}
               {garagePartTab === 'spoiler' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
-                      Rear Spoiler
+                    <span className="text-[11px] font-display font-bold tracking-widest text-[#A2ACBA] uppercase">
+                      Rear Aero
                     </span>
-                    <span className="text-[10px] text-slate-400">Tap to try live</span>
+                    <span className="text-[10px] text-[#768294]">Tap to preview</span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {SPOILER_STYLES.map((s) => {
                       const unlocked = saveData.unlockedSpoilers.includes(s.id);
                       const equipped = saveData.equippedSpoiler === s.id;
@@ -1146,31 +1470,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                               setPreviewedItem({ kind: 'spoiler', id: s.id, name: s.name, cost: s.cost });
                             }
                           }}
-                          className={`w-full rounded-xl px-3 py-2.5 border flex items-center justify-between text-left transition-all active:scale-[0.98] cursor-pointer ${
-                            isPreview
-                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
-                              : equipped && !previewedItem
-                              ? 'bg-sky-950/90 border-sky-400 text-white'
-                              : unlocked
-                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
-                              : canBuy
-                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
-                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          className={`vdp-roster-item w-full px-3 py-2 flex items-center justify-between text-left ${
+                            isPreview ? 'is-preview' : equipped && !previewedItem ? 'is-equipped' : ''
                           }`}
                         >
                           <div className="min-w-0 pr-2">
-                            <div className="text-xs font-bold truncate">{s.name}</div>
-                            <div className="text-[10px] text-slate-400 truncate">{s.subtitle}</div>
+                            <div className="font-display text-sm font-bold text-[#F0F2F5] truncate">{s.name}</div>
+                            <div className="text-[10px] text-[#768294] truncate">{s.subtitle}</div>
                           </div>
-                          <span className="text-[10px] font-mono-hud font-bold shrink-0 flex items-center gap-1">
+                          <span className="text-[10px] font-mono-hud font-bold shrink-0">
                             {isPreview ? (
-                              <span className="text-cyan-300">Preview</span>
+                              <span className="text-[#00B8D9] uppercase">Preview</span>
                             ) : equipped ? (
-                              <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                              <span className="text-[#FFBE0B] uppercase flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
                             ) : unlocked ? (
-                              <span className="text-slate-400">{t.owned}</span>
+                              <span className="text-[#A2ACBA] uppercase">{t.owned}</span>
                             ) : (
-                              <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{s.cost} CR</span>
+                              <span className={canBuy ? 'text-[#FFBE0B]' : 'text-[#768294]'}>{s.cost} CR</span>
                             )}
                           </span>
                         </button>
@@ -1180,16 +1496,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               )}
 
-              {/* RIMS Tab — Alloy Rims with live try-before-you-buy swap */}
+              {/* RIMS Tab */}
               {garagePartTab === 'rim' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase">
-                      Alloy Rims
+                    <span className="text-[11px] font-display font-bold tracking-widest text-[#A2ACBA] uppercase">
+                      Alloy Wheels
                     </span>
-                    <span className="text-[10px] text-slate-400">Tap to try live</span>
+                    <span className="text-[10px] text-[#768294]">Tap to preview</span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {RIM_FINISHES.map((r) => {
                       const unlocked = saveData.unlockedRims.includes(r.id);
                       const equipped = saveData.equippedRim === r.id;
@@ -1209,34 +1525,26 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                               setPreviewedItem({ kind: 'rim', id: r.id, name: r.name, cost: r.cost });
                             }
                           }}
-                          className={`w-full rounded-xl px-3 py-2.5 border flex items-center justify-between text-left transition-all active:scale-[0.98] cursor-pointer ${
-                            isPreview
-                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
-                              : equipped && !previewedItem
-                              ? 'bg-sky-950/90 border-sky-400 text-white'
-                              : unlocked
-                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
-                              : canBuy
-                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
-                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          className={`vdp-roster-item w-full px-3 py-2 flex items-center justify-between text-left ${
+                            isPreview ? 'is-preview' : equipped && !previewedItem ? 'is-equipped' : ''
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <span
-                              className="w-6 h-6 rounded-full border border-white/45 shrink-0"
+                              className="w-5 h-5 rounded-full border border-white/35 shrink-0"
                               style={{ backgroundColor: r.swatchHex }}
                             />
-                            <span className="text-xs font-bold truncate">{r.name}</span>
+                            <span className="font-display text-sm font-bold text-[#F0F2F5] truncate">{r.name}</span>
                           </div>
                           <span className="text-[10px] font-mono-hud font-bold shrink-0">
                             {isPreview ? (
-                              <span className="text-cyan-300">Preview</span>
+                              <span className="text-[#00B8D9] uppercase">Preview</span>
                             ) : equipped ? (
-                              <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                              <span className="text-[#FFBE0B] uppercase flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
                             ) : unlocked ? (
-                              <span className="text-slate-400">{t.owned}</span>
+                              <span className="text-[#A2ACBA] uppercase">{t.owned}</span>
                             ) : (
-                              <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{r.cost} CR</span>
+                              <span className={canBuy ? 'text-[#FFBE0B]' : 'text-[#768294]'}>{r.cost} CR</span>
                             )}
                           </span>
                         </button>
@@ -1246,15 +1554,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </div>
               )}
 
-              {/* GLOW Tab — Neon Underglow with live try-before-you-buy swap */}
+              {/* GLOW Tab */}
               {garagePartTab === 'underglow' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-bold tracking-wider text-slate-300 uppercase flex items-center gap-1.5">
-                      <Sparkles className="w-3 h-3 text-cyan-400" />
-                      <span>Neon Underglow</span>
+                    <span className="text-[11px] font-display font-bold tracking-widest text-[#A2ACBA] uppercase">
+                      Underglow
                     </span>
-                    <span className="text-[10px] text-slate-400">Tap to try live</span>
+                    <span className="text-[10px] text-[#768294]">Tap to preview</span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {UNDERGLOW_COLORS.map((u) => {
@@ -1276,36 +1583,28 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                               setPreviewedItem({ kind: 'underglow', id: u.id, name: `${u.name} Glow`, cost: u.cost });
                             }
                           }}
-                          className={`rounded-xl px-2.5 py-2.5 border text-left flex items-center gap-2 transition-all active:scale-[0.97] cursor-pointer ${
-                            isPreview
-                              ? 'bg-cyan-950/90 border-cyan-400 text-cyan-100 shadow-md'
-                              : equipped && !previewedItem
-                              ? 'bg-sky-950/90 border-sky-400 text-white'
-                              : unlocked
-                              ? 'bg-slate-900/80 border-white/15 text-slate-200 hover:border-white/40'
-                              : canBuy
-                              ? 'bg-slate-900/75 border-amber-400/50 text-amber-100 hover:bg-amber-950/40'
-                              : 'bg-slate-900/55 border-white/10 text-slate-300 hover:border-cyan-400/45'
+                          className={`vdp-roster-item px-2.5 py-2 text-left flex items-center gap-2 ${
+                            isPreview ? 'is-preview' : equipped && !previewedItem ? 'is-equipped' : ''
                           }`}
                         >
                           <span
-                            className="w-5 h-5 rounded-full border border-white/45 shrink-0"
+                            className="w-4 h-4 rounded-[3px] border border-white/35 shrink-0"
                             style={{
                               backgroundColor: u.swatchHex,
-                              boxShadow: u.id === 'none' ? undefined : `0 0 10px ${u.swatchHex}`,
+                              boxShadow: u.id === 'none' ? undefined : `0 0 6px ${u.swatchHex}`,
                             }}
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="text-[11px] font-semibold truncate">{u.name}</div>
-                            <div className="text-[10px] font-mono-hud flex items-center gap-1">
+                            <div className="text-[11px] font-semibold text-[#F0F2F5] truncate">{u.name}</div>
+                            <div className="text-[9px] font-mono-hud flex items-center gap-1">
                               {isPreview ? (
-                                <span className="text-cyan-300">Preview</span>
+                                <span className="text-[#00B8D9] uppercase">Preview</span>
                               ) : equipped ? (
-                                <span className="text-sky-300 flex items-center gap-0.5"><Check className="w-3 h-3" /> {t.equipped}</span>
+                                <span className="text-[#FFBE0B] uppercase flex items-center gap-0.5"><Check className="w-2.5 h-2.5" /> {t.equipped}</span>
                               ) : unlocked ? (
-                                <span className="text-slate-400">{u.cost === 0 ? 'Free' : t.owned}</span>
+                                <span className="text-[#768294]">{u.cost === 0 ? 'Free' : t.owned}</span>
                               ) : (
-                                <span className={canBuy ? 'text-amber-300' : 'text-slate-400'}>{u.cost} CR</span>
+                                <span className={canBuy ? 'text-[#FFBE0B]' : 'text-[#768294]'}>{u.cost} CR</span>
                               )}
                             </div>
                           </div>
@@ -1317,20 +1616,20 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               )}
             </div>
 
-            {/* Pinned high-contrast DRIVE! CTA */}
-            <div className="shrink-0 border-t border-white/10 p-3 lg:p-4">
+            {/* Pinned Motorsport DRIVE CTA */}
+            <div className="shrink-0 border-t border-white/10 p-3 lg:p-4 bg-[#0B0F15]">
               <button
                 type="button"
                 onClick={() => {
                   setPreviewedItem(null);
                   onStartRace();
                 }}
-                className="w-full py-3 lg:py-3.5 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-display text-lg font-black tracking-wider transition-all cursor-pointer shadow-xl flex items-center justify-center gap-2"
+                className="vdp-btn-primary w-full py-3 lg:py-3.5 px-5 text-lg flex items-center justify-center gap-2"
               >
-                <Zap className="w-5 h-5 fill-slate-950" />
-                <span>DRIVE!</span>
+                <span>DRIVE</span>
+                <ArrowRight className="w-5 h-5" />
               </button>
-              <div className="mt-1 text-center text-[10px] font-semibold text-slate-400 truncate">
+              <div className="mt-1.5 text-center text-[10px] font-display font-semibold uppercase tracking-wider text-[#A2ACBA] truncate">
                 {telemetry.levelName}
               </div>
             </div>
@@ -1339,48 +1638,45 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       )}
 
       {telemetry.phase === 'menu' && menuTab === 'circuits' && (
-        <div className="pointer-events-auto fixed inset-0 z-0 flex menu-shell p-3 sm:p-4 items-center justify-center bg-slate-950/40">
-          <div className="game-panel w-full overflow-y-auto overscroll-contain bg-slate-950/92 border border-white/15 rounded-2xl p-4 sm:p-6 shadow-2xl max-w-4xl max-h-[calc(100dvh-2rem)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xs font-semibold tracking-wider text-sky-400">Velocity Drift Pro</h1>
-                <span className="text-slate-600">·</span>
-                <div className="flex items-center gap-1 text-xs font-mono-hud text-amber-300 font-bold">
-                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+        <div className="pointer-events-auto fixed inset-0 z-0 flex menu-shell p-3 sm:p-4 items-center justify-center bg-[#080B10]/55">
+          <div className="game-panel vdp-panel vdp-enter w-full overflow-y-auto overscroll-contain p-4 sm:p-6 max-w-4xl max-h-[calc(100dvh-2rem)]">
+            {/* Header: Original Motorsport Wordmark, Credits, Day/Night, Language & Utility */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 mb-3 border-b border-white/10">
+              <div className="flex items-center gap-3 flex-wrap">
+                <h1 className="vdp-wordmark text-xl sm:text-2xl">
+                  <span className="vdp-wordmark-mark" aria-hidden="true" />
+                  <span>Velocity Drift Pro</span>
+                </h1>
+                <span className="h-4 w-px bg-white/15 hidden sm:inline-block" />
+                <div className="flex items-center gap-1.5 text-xs font-mono-hud text-[#FFBE0B] font-bold">
+                  <Coins className="w-3.5 h-3.5 text-[#FFBE0B]" />
                   <span>{saveData.coins.toLocaleString()} CR</span>
                 </div>
-                <span className="text-slate-600">·</span>
-                {/* Compact DAY / NIGHT toggle pill */}
                 <button
                   type="button"
                   onClick={() => onSetTimeOfDay(telemetry.timeOfDay === 'day' ? 'night' : 'day')}
-                  className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
-                    telemetry.timeOfDay === 'night'
-                      ? 'bg-indigo-950/90 border-indigo-400/70 text-indigo-200'
-                      : 'bg-amber-500/20 border-amber-400/60 text-amber-200'
-                  }`}
+                  className="vdp-btn-secondary flex items-center gap-1 px-2 py-1 text-[11px] font-display uppercase tracking-wider"
                 >
                   {telemetry.timeOfDay === 'night' ? (
-                    <Moon className="w-3 h-3 text-indigo-300" />
+                    <Moon className="w-3 h-3 text-[#00B8D9]" />
                   ) : (
-                    <Sun className="w-3 h-3 text-amber-300" />
+                    <Sun className="w-3 h-3 text-[#FFBE0B]" />
                   )}
                   <span>{telemetry.timeOfDay === 'night' ? t.night : t.day}</span>
                 </button>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
-                {/* Compact 7-language toggle */}
-                <div className="flex items-center gap-0.5 bg-slate-900/90 border border-white/10 rounded-lg px-1 py-0.5">
-                  <Globe className="w-3 h-3 text-slate-400 mr-0.5" />
+                <div className="flex items-center gap-0.5 bg-[#080B10] border border-white/10 rounded-[4px] px-1 py-0.5">
+                  <Globe className="w-3 h-3 text-[#768294] mr-0.5" />
                   {LANGUAGE_LABELS.map((l) => (
                     <button
                       key={l.code}
                       type="button"
                       onClick={() => onSetLanguage(l.code)}
-                      className={`px-1 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                      className={`px-1 py-0.5 rounded-[2px] text-[10px] font-bold cursor-pointer transition-colors ${
                         (saveData.language || 'en') === l.code
-                          ? 'bg-sky-500 text-slate-950'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'bg-[#FFBE0B] text-[#080B10]'
+                          : 'text-[#A2ACBA] hover:text-[#F0F2F5]'
                       }`}
                       title={l.label}
                     >
@@ -1392,93 +1688,275 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </div>
 
+            {/* Primary Navigation Row + Records */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
-              <div className="flex items-center gap-1.5 bg-slate-900/90 border border-white/10 rounded-xl p-1">
+              <div className="vdp-tab-group">
                 <button
                   type="button"
                   onClick={() => switchMenuTab('circuits')}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer bg-sky-500 text-slate-950 whitespace-nowrap"
+                  className="vdp-tab is-active px-4 py-1.5 text-xs"
                 >
                   {t.tracksTab}
                 </button>
                 <button
                   type="button"
                   onClick={() => switchMenuTab('garage')}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer text-slate-300 hover:text-white whitespace-nowrap"
+                  className="vdp-tab px-4 py-1.5 text-xs flex items-center gap-1.5"
                 >
                   <Wrench className="w-3.5 h-3.5" />
                   <span>{t.garageTab}</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-2.5 text-xs font-mono-hud text-slate-200 flex-wrap">
+              <div className="flex items-center gap-3 text-xs font-mono-hud text-[#A2ACBA] flex-wrap">
                 <button
                   type="button"
                   disabled={!canClaimDaily}
                   onClick={onClaimDailyCrate}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                  className={`px-2.5 py-1 rounded-[4px] border text-[11px] font-display font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors ${
                     canClaimDaily
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer'
-                      : 'bg-slate-900/60 border-white/10 text-slate-400 cursor-default'
+                      ? 'bg-emerald-950/70 border-emerald-500/60 text-emerald-300 hover:bg-emerald-900/60 cursor-pointer'
+                      : 'bg-[#171D25] border-white/10 text-[#768294] cursor-default'
                   }`}
                 >
                   <Gift className="w-3.5 h-3.5" />
                   <span>{canClaimDaily ? `${t.dailyCrate} +${nextCrateReward}` : t.dailyClaimed}</span>
                 </button>
                 <div className="flex items-center gap-1">
-                  <Trophy className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="font-bold text-white">{saveData.bestScore.toLocaleString()}</span>
+                  <Trophy className="w-3.5 h-3.5 text-[#FFBE0B]" />
+                  <span className="font-bold text-[#F0F2F5]">{saveData.bestScore.toLocaleString()}</span>
                 </div>
                 {saveData.bestDriftCombo > 1 && (
-                  <div className="text-amber-300 font-bold">
+                  <div className="text-[#FFBE0B] font-bold">
                     x{saveData.bestDriftCombo}
+                  </div>
+                )}
+                {(saveData.trafficBestDistanceM ?? 0) > 0 && (
+                  <div className="text-[#00B8D9] font-bold" title="Best Traffic Run Distance">
+                    {(saveData.trafficBestDistanceM ?? 0).toLocaleString()}m
                   </div>
                 )}
               </div>
             </div>
 
-            {/* 5 Selectable Game Mode Pills reusing all 4 maps */}
-            <div className="flex flex-wrap items-center gap-1.5 mb-3">
+            {/* Daily Objective & Weekly Challenge */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
+              <div className="vdp-surface flex items-center justify-between gap-2.5 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+                    <span className="font-display font-bold uppercase tracking-wide text-[#F0F2F5] truncate">
+                      Daily · {dailyObjective.label}
+                    </span>
+                    <span className="font-mono-hud text-[#A2ACBA] shrink-0">
+                      {Math.min(dailyObjProgress, dailyObjective.target)}/{dailyObjective.target}{dailyObjective.unit}
+                    </span>
+                  </div>
+                  <div className="vdp-meter-track">
+                    <div
+                      className={`vdp-meter-fill ${dailyObjClaimed || dailyObjReady ? 'bg-emerald-500' : 'bg-[#00B8D9]'}`}
+                      style={{ transform: `scaleX(${Math.min(1, dailyObjProgress / Math.max(1, dailyObjective.target))})` }}
+                    />
+                  </div>
+                </div>
+                {dailyObjClaimed ? (
+                  <span className="shrink-0 text-[10px] font-display font-bold uppercase tracking-wider text-emerald-400">
+                    Done
+                  </span>
+                ) : dailyObjReady ? (
+                  <button
+                    type="button"
+                    onClick={onClaimDailyObjective}
+                    className="shrink-0 text-[10px] font-mono-hud font-bold px-2.5 py-1.5 rounded-[3px] bg-emerald-500 hover:bg-emerald-400 text-[#080B10] cursor-pointer"
+                  >
+                    +{dailyObjective.rewardCredits} CR
+                  </button>
+                ) : (
+                  <span className="shrink-0 text-[10px] font-mono-hud font-bold text-[#FFBE0B]">
+                    +{dailyObjective.rewardCredits} CR
+                  </span>
+                )}
+              </div>
+
+              <div className="vdp-surface flex items-center justify-between gap-2.5 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+                    <span className="font-display font-bold uppercase tracking-wide text-[#F0F2F5] truncate">
+                      Weekly · {weeklyChallenge.label}
+                    </span>
+                    <span className="font-mono-hud text-[#A2ACBA] shrink-0">
+                      {Math.min(weeklyProgress, weeklyChallenge.target).toLocaleString()}/{weeklyChallenge.target.toLocaleString()}{weeklyChallenge.unit}
+                    </span>
+                  </div>
+                  <div className="vdp-meter-track">
+                    <div
+                      className={`vdp-meter-fill ${weeklyClaimed || weeklyReady ? 'bg-emerald-500' : 'bg-[#FFBE0B]'}`}
+                      style={{ transform: `scaleX(${Math.min(1, weeklyProgress / Math.max(1, weeklyChallenge.target))})` }}
+                    />
+                  </div>
+                </div>
+                {weeklyClaimed ? (
+                  <span className="shrink-0 text-[10px] font-display font-bold uppercase tracking-wider text-emerald-400">
+                    Done
+                  </span>
+                ) : weeklyReady ? (
+                  <button
+                    type="button"
+                    onClick={onClaimWeeklyChallenge}
+                    className="shrink-0 text-[10px] font-mono-hud font-bold px-2.5 py-1.5 rounded-[3px] bg-emerald-500 hover:bg-emerald-400 text-[#080B10] cursor-pointer"
+                  >
+                    +{weeklyChallenge.rewardCredits} CR
+                  </button>
+                ) : (
+                  <span className="shrink-0 text-[10px] font-mono-hud font-bold text-[#FFBE0B]">
+                    +{weeklyChallenge.rewardCredits} CR
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Unified Mode Navigation Row */}
+            <div className="flex flex-wrap items-center gap-1.5 mb-2.5">
+              <button
+                type="button"
+                onClick={onStartRace}
+                className="vdp-btn-primary px-3.5 py-1.5 text-xs"
+              >
+                Quick Play
+              </button>
               {GAME_MODES.map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => onSetGameMode(m)}
-                  className={`px-3 py-1 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
-                    telemetry.gameMode === m
-                      ? 'bg-amber-400 border-amber-200 text-slate-950'
-                      : 'bg-slate-900/80 border-white/10 text-slate-300 hover:border-white/30'
+                  className={`vdp-mode-btn px-2.5 py-1.5 text-xs ${
+                    telemetry.gameMode === m ? 'is-active' : ''
                   }`}
                 >
                   {getModeLabel(m, t)}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => switchMenuTab('garage')}
+                className="vdp-btn-secondary px-2.5 py-1.5 text-xs font-display uppercase tracking-wider flex items-center gap-1"
+              >
+                <Wrench className="w-3 h-3 text-[#FFBE0B]" />
+                <span>{t.garageTab}</span>
+              </button>
               {trialLabel && (
-                <span className="text-[11px] font-bold text-cyan-300 ml-auto">
-                  Trial: {trialLabel}
+                <span className="text-[11px] font-display font-bold uppercase tracking-wider text-[#00B8D9] ml-auto">
+                  Trial · {trialLabel}
                 </span>
               )}
             </div>
 
+            {/* Context-specific Options Strip: Lap Count / Drift Assist / Horizon Drone */}
+            {(telemetry.gameMode === 'race' || telemetry.gameMode === 'time_trial') && (
+              <div className="flex items-center gap-2 mb-3 text-xs">
+                <span className="font-display font-bold uppercase tracking-wider text-[#A2ACBA]">
+                  Race Length
+                </span>
+                <div className="vdp-tab-group">
+                  {LAP_OPTIONS.map((laps) => {
+                    const active = (saveData.totalLaps ?? 3) === laps;
+                    return (
+                      <button
+                        key={laps}
+                        type="button"
+                        onClick={() => onSetTotalLaps?.(laps)}
+                        className={`vdp-tab px-3 py-1 text-[11px] font-mono-hud ${active ? 'is-active' : ''}`}
+                      >
+                        {laps} {laps === 1 ? 'Lap' : 'Laps'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {telemetry.gameMode === 'drift' && (
+              <div className="vdp-surface flex flex-wrap items-center justify-between gap-2 mb-3 px-3 py-2 text-xs">
+                <span className="text-[#A2ACBA] font-medium">
+                  Hit clipping gates, link clean transitions, avoid wall rubs.
+                </span>
+                <label className="flex items-center gap-2 text-[#F0F2F5] font-display font-bold uppercase tracking-wider cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={saveData.driftAssist ?? true}
+                    onChange={(e) => onSetDriftAssist?.(e.target.checked)}
+                    className="accent-[#FFBE0B] w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span>Drift Assist</span>
+                </label>
+              </div>
+            )}
+
+            {telemetry.gameMode === 'adventure' && (
+              <div className="vdp-surface mb-3 p-2.5">
+                <div className="flex items-center justify-between text-[11px] mb-1.5">
+                  <span className="font-display font-bold uppercase tracking-wider text-[#F0F2F5]">
+                    Companion Drone
+                  </span>
+                  {(saveData.horizonBestDistanceM ?? 0) > 0 && (
+                    <span className="font-mono-hud text-[#00B8D9] font-bold">
+                      Best: {(saveData.horizonBestDistanceM ?? 0).toLocaleString()}m
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {HORIZON_DRONES.map((drone) => {
+                    const unlocked = drone.id === 'none' || (saveData.unlockedDrones || ['none']).includes(drone.id);
+                    const equipped = (saveData.equippedDrone ?? 'none') === drone.id;
+                    const canBuy = !unlocked && saveData.coins >= drone.cost;
+                    return (
+                      <button
+                        key={drone.id}
+                        type="button"
+                        disabled={!unlocked && !canBuy}
+                        onClick={() => onSelectOrBuyDrone?.(drone.id)}
+                        className={`vdp-roster-item px-2.5 py-1.5 text-left ${
+                          equipped ? 'is-equipped' : !unlocked && !canBuy ? 'opacity-50 cursor-not-allowed' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[10px] font-bold">
+                          <span className="text-[#F0F2F5] truncate">{drone.name}</span>
+                          {equipped ? (
+                            <span className="text-[#FFBE0B] font-mono-hud">ON</span>
+                          ) : !unlocked ? (
+                            <span className={canBuy ? 'text-[#FFBE0B] font-mono-hud' : 'text-[#768294] font-mono-hud'}>{drone.cost}</span>
+                          ) : null}
+                        </div>
+                        <div className="text-[9px] text-[#768294] truncate">{drone.ability}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Primary Launch CTA */}
             <div className="flex flex-col sm:flex-row gap-2 mb-3.5">
               <button
                 type="button"
                 onClick={onStartRace}
-                className="flex-1 py-3 px-6 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-lg font-bold tracking-wide transition-colors cursor-pointer shadow-lg"
+                className="vdp-btn-primary flex-1 py-3 px-6 text-lg sm:text-xl flex items-center justify-center gap-2.5"
               >
-                {telemetry.levelId === 4
-                  ? `${t.launchArena}: ${telemetry.levelName}`
-                  : `${t.startRace} · ${getModeLabel(telemetry.gameMode, t)}: ${telemetry.levelName}`}
+                <span className="truncate">
+                  {telemetry.levelId === 4
+                    ? `${t.launchArena}: ${telemetry.levelName}`
+                    : `${t.startRace} · ${getModeLabel(telemetry.gameMode, t)} · ${telemetry.levelName}`}
+                </span>
+                <ArrowRight className="w-5 h-5 shrink-0" />
               </button>
               {rewardedAdsSupported && (
                 <button
                   type="button"
                   disabled={startNitroReady || rewardAdLoading}
                   onClick={onWatchStartNitroAd}
-                  className={`py-3 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shrink-0 ${
+                  className={`py-3 px-4 rounded-[4px] border font-display font-bold uppercase tracking-wider text-xs flex items-center justify-center gap-1.5 transition-colors shrink-0 ${
                     startNitroReady
-                      ? 'bg-emerald-950/80 border border-emerald-400/50 text-emerald-300 cursor-default'
-                      : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                      ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-400 cursor-default'
+                      : 'vdp-btn-secondary text-[#00B8D9] border-[#00B8D9]/45'
                   }`}
                 >
                   <Zap className="w-4 h-4" />
@@ -1487,71 +1965,98 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               )}
             </div>
 
-            {/* 4 Selectable Map Cards (3 Circuits + Skyline Mega Ramp Arena) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-              {LEVEL_LIST.map((lvl) => {
+            {/* Cinematic Track Cards */}
+            <div className={`grid grid-cols-1 gap-3 mb-4 ${compatibleTracks.length === 1 ? 'sm:grid-cols-1 max-w-md' : compatibleTracks.length === 2 ? 'sm:grid-cols-2' : compatibleTracks.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2 lg:grid-cols-4'}`}>
+              {compatibleTracks.map((lvl) => {
                 const isUnlocked = saveData.unlockedLevels.includes(lvl.id);
                 const selected = telemetry.levelId === lvl.id && isUnlocked;
                 const unlockCost = LEVEL_UNLOCK_COST[lvl.id];
                 const canAffordUnlock = !isUnlocked && saveData.coins >= unlockCost;
+                const medal = saveData.driftChallengeMedals?.[String(lvl.id)];
 
                 return (
                   <div
                     key={lvl.id}
-                    className={`rounded-xl p-3.5 border transition-colors flex flex-col justify-between ${
-                      selected
-                        ? lvl.isArena
-                          ? 'bg-cyan-950/70 border-cyan-400 text-white shadow-md'
-                          : 'bg-sky-950/65 border-sky-400 text-white shadow-md'
-                        : isUnlocked
-                        ? 'bg-slate-900/75 border-white/10 text-slate-300 hover:bg-slate-900 hover:border-white/25'
-                        : 'bg-slate-900/50 border-white/10 text-slate-400'
-                    }`}
+                    className={`vdp-track-card flex flex-col justify-between ${selected ? 'is-selected' : ''}`}
                   >
                     <button
                       type="button"
                       disabled={!isUnlocked}
-                      onClick={() => isUnlocked && onSelectLevel(lvl.id)}
-                      className={`text-left w-full flex-1 flex flex-col justify-between ${
-                        isUnlocked ? 'cursor-pointer' : 'cursor-default'
-                      }`}
+                      onClick={() => isUnlocked && onSelectLevel(lvl.id, telemetry.gameMode)}
+                      className={`text-left w-full flex-1 flex flex-col ${isUnlocked ? 'cursor-pointer' : 'cursor-default'}`}
                     >
-                      <div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-                          <span className="font-mono-hud text-slate-400 flex items-center gap-1">
-                            {!isUnlocked && <Lock className="w-3 h-3 text-amber-400" />}
-                            {lvl.isArena ? 'Arena' : `Level ${lvl.id}`}
-                          </span>
-                          <span className={`font-semibold ${DIFFICULTY_TEXT_COLOR[lvl.difficulty]}`}>
-                            {lvl.difficulty}
-                          </span>
+                      <TrackSvgPreview levelId={lvl.id} selected={selected} />
+                      <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+                        <div>
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-display uppercase tracking-wider text-[#A2ACBA] mb-1">
+                            <span className="flex items-center gap-1">
+                              {!isUnlocked && <Lock className="w-3 h-3 text-[#FFBE0B]" />}
+                              {lvl.isArena
+                                ? 'Stunt Arena'
+                                : lvl.isAdventure
+                                  ? 'Endless Route'
+                                  : lvl.isDriftTrack
+                                    ? 'Pro Drift'
+                                    : `Circuit ${lvl.id}`}
+                            </span>
+                            <span className={`font-bold ${DIFFICULTY_TEXT_COLOR[lvl.difficulty]}`}>
+                              {lvl.difficulty}
+                            </span>
+                          </div>
+                          <div className="font-display text-lg font-extrabold text-[#F0F2F5] leading-tight">
+                            {lvl.name}
+                          </div>
+                          <div className="text-[11px] text-[#A2ACBA] mt-0.5 line-clamp-1">
+                            {lvl.subtitle}
+                          </div>
                         </div>
-                        <div className="font-display text-base font-bold text-white leading-snug mb-1">
-                          {lvl.name}
-                        </div>
-                        <div className="text-[11px] font-medium text-sky-300 mb-1.5">
-                          {lvl.subtitle}
+
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono-hud pt-1 border-t border-white/8">
+                          {medal && medal !== 'none' ? (
+                            <span className="text-[#FFBE0B] font-bold uppercase">{medal} Medal</span>
+                          ) : lvl.isAdventure && (saveData.horizonBestDistanceM ?? 0) > 0 ? (
+                            <span className="text-[#00B8D9] font-bold">Best {(saveData.horizonBestDistanceM ?? 0).toLocaleString()}m</span>
+                          ) : lvl.isDriftTrack && DRIFT_TRACK_MEDALS[lvl.id] ? (
+                            <span className="text-[#FFBE0B]">Gold {DRIFT_TRACK_MEDALS[lvl.id].gold.toLocaleString()}</span>
+                          ) : (
+                            <span className="text-[#768294]">{selected ? 'Selected' : 'Available'}</span>
+                          )}
+                          <span className={isUnlocked ? 'text-[#A2ACBA]' : 'text-[#FFBE0B]'}>
+                            {isUnlocked ? (selected ? 'READY' : 'SELECT') : `${unlockCost} CR`}
+                          </span>
                         </div>
                       </div>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        {lvl.description}
-                      </p>
                     </button>
 
-                    {!isUnlocked && (
-                      <div className="mt-2.5 pt-2 border-t border-white/10">
+                    {isUnlocked ? (
+                      <div className="px-3 pb-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectLevel(lvl.id, telemetry.gameMode);
+                            if (selected) onStartRace();
+                          }}
+                          className={`w-full py-1.5 px-2.5 text-[11px] font-display font-bold uppercase tracking-wider transition-colors ${
+                            selected ? 'vdp-btn-primary' : 'vdp-btn-secondary'
+                          }`}
+                        >
+                          {selected ? 'Play Now' : 'Select Track'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="px-3 pb-3">
                         {canAffordUnlock ? (
                           <button
                             type="button"
                             onClick={() => onUnlockLevelWithCoins(lvl.id)}
-                            className="w-full py-1.5 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="vdp-btn-primary w-full py-1.5 px-2.5 text-xs flex items-center justify-center gap-1.5"
                           >
                             <Coins className="w-3.5 h-3.5" />
                             <span>Unlock ({unlockCost} CR)</span>
                           </button>
                         ) : (
-                          <div className="text-[11px] text-slate-400 font-medium text-center">
-                            Finish Level {lvl.id - 1} or {unlockCost} CR
+                          <div className="text-[10px] text-[#768294] font-medium text-center py-1">
+                            Finish Circuit {lvl.id - 1} or {unlockCost} CR
                           </div>
                         )}
                       </div>
@@ -1561,52 +2066,104 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               })}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs text-slate-300 bg-slate-900/80 border border-white/10 rounded-xl p-3 mb-4">
+            {telemetry.levelId === 5 && telemetry.gameMode === 'drift' && (
+              <div className="vdp-surface border-[#FFBE0B]/35 p-3 mb-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <div>
+                    <div className="text-[10px] font-display font-bold uppercase tracking-widest text-[#FFBE0B]">
+                      Professional Drift · Beginner to Advanced
+                    </div>
+                    <div className="text-xs text-[#A2ACBA]">
+                      Master sweeping corners, figure-eight transitions and precision drifting inside an industrial motorsport facility.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSetFoundryDriftEvent?.('free_practice');
+                      onSelectLevel(5, 'drift');
+                      onStartRace();
+                    }}
+                    className="vdp-btn-primary px-3 py-1.5 text-[11px] shrink-0"
+                  >
+                    Free Practice
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {FOUNDRY_DRIFT_EVENTS.map((ev) => {
+                    const isSelected = (telemetry.foundryDriftEvent ?? 'foundry_grand_prix') === ev.id;
+                    return (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        onClick={() => onSetFoundryDriftEvent?.(ev.id)}
+                        className={`vdp-roster-item text-left px-2.5 py-2 ${isSelected ? 'is-equipped' : ''}`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[11px] font-display font-bold uppercase tracking-wide text-[#F0F2F5]">
+                          <span className="truncate">{ev.name}</span>
+                          <span className="text-[10px] font-mono-hud text-[#00B8D9] shrink-0">
+                            {ev.durationMs === 0 ? '∞' : `${Math.round(ev.durationMs / 1000)}s`}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[#768294] line-clamp-1 mt-0.5">{ev.objective}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs border-t border-white/10 pt-3 mb-3">
               <div>
-                <span className="text-slate-400 block mb-0.5">Steer</span>
-                <span className="font-semibold text-white">
+                <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#768294] block mb-0.5">Steer</span>
+                <span className="font-semibold text-[#F0F2F5]">
                   {oneHanded ? 'Slide left or right' : touchControlsEnabled ? 'Left / right buttons' : 'A / D or arrows'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 block mb-0.5">
+                <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#768294] block mb-0.5">
                   {touchControlsEnabled ? 'Accelerate / brake' : 'Gas / brake'}
                 </span>
-                <span className="font-semibold text-white">
+                <span className="font-semibold text-[#F0F2F5]">
                   {oneHanded ? 'Hold to drive, slide down to brake' : touchControlsEnabled ? 'Hold the pedals' : 'W / S or up / down'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 block mb-0.5">Drift / Stunts</span>
-                <span className="font-semibold text-white">
-                  {oneHanded ? 'Slide down and steer' : 'Steer + brake · Hit ramps!'}
+                <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#768294] block mb-0.5">Drift / Stunts</span>
+                <span className="font-semibold text-[#F0F2F5]">
+                  {oneHanded ? 'Slide down and steer' : 'Steer + brake · Hit ramps'}
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 block mb-0.5">
+                <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#768294] block mb-0.5">
                   {touchControlsEnabled ? 'Nitro' : 'Nitro / camera'}
                 </span>
-                <span className="font-semibold text-white">
+                <span className="font-semibold text-[#F0F2F5]">
                   {oneHanded ? 'Slide up' : touchControlsEnabled ? 'Hold Nitro' : 'Spacebar / C'}
                 </span>
               </div>
             </div>
 
             {touchControlsEnabled && (
-              <button type="button" onClick={onToggleTouchMode}
-                className="mb-3 rounded-lg border border-white/20 px-3 py-2 text-xs text-slate-200">
+              <button
+                type="button"
+                onClick={onToggleTouchMode}
+                className="vdp-btn-secondary mb-3 px-3 py-2 text-xs"
+              >
                 Controls · {oneHanded ? 'One thumb' : 'Separate buttons'}
               </button>
             )}
-            <details className="text-xs text-slate-300">
-              <summary className="cursor-pointer">Credits and licences</summary>
+            <details className="text-xs text-[#A2ACBA] border-t border-white/10 pt-2.5">
+              <summary className="cursor-pointer font-display uppercase tracking-wider text-[11px] text-[#A2ACBA] hover:text-[#F0F2F5] transition-colors">
+                Credits and licences
+              </summary>
               <p className="mt-2">Cipher by Kevin MacLeod (incompetech.com), Creative Commons Attribution 4.0 (creativecommons.org/licenses/by/4.0/).</p>
               <p>Engine by domasx2, tire by Tom Haigh (audible-edge), loop edited by qubodup (CC BY 3.0), and effects by Kenney. See the bundled audio credits for sources.</p>
               <p className="mt-1">Uses Playgama Bridge 2.5.2 under LGPL-3.0-or-later.</p>
               <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-NOTICE.txt'}
-                className="underline">Bridge licence and replacement instructions</a>
+                className="underline text-[#00B8D9] hover:text-[#F0F2F5]">Bridge licence and replacement instructions</a>
               <a download href={import.meta.env.BASE_URL + 'LICENSES/Playgama-Bridge-2.5.2-source.zip'}
-                className="ml-2 underline">Bridge source ZIP</a>
+                className="ml-2 underline text-[#00B8D9] hover:text-[#F0F2F5]">Bridge source ZIP</a>
             </details>
           </div>
         </div>
@@ -1614,36 +2171,132 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Pause Overlay */}
       {telemetry.phase === 'paused' && (
-        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-slate-950/65 p-3">
-          <div className="game-panel max-h-full overflow-y-auto max-w-sm w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 shadow-2xl text-center">
-            <h2 className="font-display text-3xl font-bold text-white mb-2">Race Paused</h2>
-            <p className="text-xs text-slate-400 mb-6">
-              Level {telemetry.levelId}: {telemetry.levelName} · Lap {telemetry.lap} / {telemetry.totalLaps}
+        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[#080B10]/72 p-3">
+          <div className="game-panel vdp-panel vdp-hud-accent-gold vdp-enter max-h-full overflow-y-auto max-w-sm w-full p-6 text-center">
+            <h2 className="font-display text-3xl font-extrabold uppercase tracking-wider text-[#F0F2F5] mb-1">
+              Race Paused
+            </h2>
+            <p className="text-xs font-mono-hud text-[#A2ACBA] mb-5">
+              {telemetry.levelName} · Lap {telemetry.lap} / {telemetry.totalLaps}
             </p>
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={onTogglePause}
-                className="w-full py-3 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-base transition-colors cursor-pointer"
+                className="vdp-btn-primary w-full py-3 px-4 text-base"
               >
                 Resume Race
               </button>
               <button
                 type="button"
                 onClick={onStartRace}
-                className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="vdp-btn-secondary w-full py-2.5 px-4 text-sm font-display uppercase tracking-wider flex items-center justify-center gap-2"
               >
-                <RotateCcw className="w-4 h-4" />
+                <RotateCcw className="w-4 h-4 text-[#FFBE0B]" />
                 <span>Restart Race</span>
               </button>
+              {telemetry.damageStage > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onRepairVehicle?.()}
+                  className="vdp-btn-secondary w-full py-2.5 px-4 border-emerald-500/45 text-emerald-400 text-sm font-display uppercase tracking-wider flex items-center justify-center gap-2"
+                >
+                  <Wrench className="w-4 h-4" />
+                  <span>Repair Vehicle ({telemetry.damageStage}/{maxDamageStage} DMG)</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onReturnToMenu}
-                className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="vdp-btn-secondary w-full py-2.5 px-4 text-sm font-display uppercase tracking-wider flex items-center justify-center gap-2"
               >
-                <MapPin className="w-4 h-4" />
+                <MapPin className="w-4 h-4 text-[#A2ACBA]" />
                 <span>Level Select</span>
               </button>
+              {onSetGraphicsQuality && (
+                <div className="mt-2 pt-3 border-t border-white/10">
+                  <div className="flex items-center justify-between text-[10px] font-display font-bold uppercase tracking-widest text-[#A2ACBA] mb-2">
+                    <span>Graphics Quality</span>
+                    {telemetry.autoScaledQuality && (
+                      <span className="text-[#FFBE0B] normal-case tracking-normal">Auto-tuned</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => {
+                      const active = (telemetry.graphicsQuality ?? 'high') === q;
+                      return (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => onSetGraphicsQuality(q)}
+                          className={`vdp-mode-btn py-1.5 text-[10px] ${active ? 'is-active' : ''}`}
+                        >
+                          {q === 'medium' ? 'Med' : q}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Controls & Accessibility Settings */}
+              <div className="mt-1 pt-3 border-t border-white/10 text-left space-y-2.5">
+                {touchControlsEnabled && onSetControlLayout && (
+                  <div>
+                    <div className="text-[10px] font-display font-bold uppercase tracking-widest text-[#A2ACBA] mb-1.5">
+                      Touch Mode
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onSetControlLayout('casual')}
+                        className={`vdp-mode-btn py-1.5 text-[10px] ${saveData.controlLayout !== 'advanced' ? 'is-active' : ''}`}
+                      >
+                        Casual (Auto-Gas)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSetControlLayout('advanced')}
+                        className={`vdp-mode-btn py-1.5 text-[10px] ${saveData.controlLayout === 'advanced' ? 'is-active' : ''}`}
+                      >
+                        Advanced (Manual)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {onSetSteeringSensitivity && (
+                  <div>
+                    <div className="flex items-center justify-between text-[10px] font-display font-bold uppercase tracking-widest text-[#A2ACBA] mb-1">
+                      <span>Steering Sensitivity</span>
+                      <span className="font-mono-hud text-[#F0F2F5]">
+                        {(saveData.steeringSensitivity ?? 1.0).toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.5}
+                      step={0.05}
+                      value={saveData.steeringSensitivity ?? 1.0}
+                      onChange={(e) => onSetSteeringSensitivity(Number(e.target.value))}
+                      className="w-full accent-[#FFBE0B] cursor-pointer"
+                    />
+                  </div>
+                )}
+
+                {onSetReducedShake && (
+                  <label className="flex items-center justify-between text-xs text-[#A2ACBA] cursor-pointer">
+                    <span>Reduced Camera Shake</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(saveData.reducedShake)}
+                      onChange={(e) => onSetReducedShake(e.target.checked)}
+                      className="accent-[#FFBE0B] w-4 h-4 cursor-pointer"
+                    />
+                  </label>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1651,94 +2304,139 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Post-Race / Post-Run Summary Card */}
       {telemetry.phase === 'finished' && (
-        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-slate-950/70 p-3">
-          <div className="game-panel max-h-full overflow-y-auto max-w-md w-full bg-slate-950/95 border border-white/15 rounded-2xl p-6 shadow-2xl">
+        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[#080B10]/76 p-3">
+          <div className="game-panel vdp-panel vdp-hud-accent-gold vdp-enter max-h-full overflow-y-auto max-w-md w-full p-6">
             <div className="flex items-center justify-between gap-2 mb-1">
-              <div className="flex items-center gap-2 text-amber-400 text-xs font-semibold">
-                <Flag className="w-4 h-4" />
-                <span>{telemetry.isArena ? 'Stunt Arena' : `Level ${telemetry.levelId}`} · {telemetry.levelName}</span>
+              <div className="flex items-center gap-2 text-[#FFBE0B] text-[11px] font-display font-bold uppercase tracking-wider">
+                <Flag className="w-3.5 h-3.5" />
+                <span>{telemetry.isArena ? 'Stunt Arena' : telemetry.levelName}</span>
               </div>
               {leaderboardStatus === 'submitted' && (
-                <span className="text-[10px] font-bold text-emerald-300 bg-emerald-950/80 border border-emerald-500/40 rounded-md px-2 py-0.5">
+                <span className="text-[10px] font-display font-bold uppercase tracking-wider text-emerald-400">
                   Leaderboard Updated
                 </span>
               )}
             </div>
-            <h2 className="font-display text-3xl font-bold text-white mb-1">
+            <h2 className="font-display text-3xl font-extrabold uppercase tracking-wide text-[#F0F2F5] mb-1">
               {telemetry.isArena
                 ? 'Stunt Run Complete'
-                : `Finished ${telemetry.position}${ordinal(telemetry.position)} Place`}
+                : telemetry.gameMode === 'drift'
+                  ? 'Drift Event Complete'
+                  : telemetry.gameMode === 'adventure'
+                    ? 'Horizon Run Complete'
+                    : telemetry.gameMode === 'traffic'
+                      ? 'Traffic Run Complete'
+                      : telemetry.gameMode === 'trick'
+                        ? 'Drift Challenge Done'
+                        : `Finished ${telemetry.position}${ordinal(telemetry.position)} Place`}
             </h2>
-            <p className="text-xs text-slate-400 font-mono-hud mb-3">
-              Total Time: {formatMs(telemetry.totalTimeMs)}
-              {telemetry.bestLapMs && !telemetry.isArena ? ` · Best Lap: ${formatMs(telemetry.bestLapMs)}` : ''}
+            {(newBestBadge || (lastEarnedMedal && lastEarnedMedal !== 'none')) && (
+              <div className="flex flex-wrap items-center gap-2 mb-2 text-[11px] font-display font-bold uppercase tracking-wider">
+                {newBestBadge && <span className="text-[#FFBE0B]">{newBestBadge}</span>}
+                {newBestBadge && lastEarnedMedal && lastEarnedMedal !== 'none' && (
+                  <span className="text-[#768294]">·</span>
+                )}
+                {lastEarnedMedal && lastEarnedMedal !== 'none' && (
+                  <span className={lastEarnedMedal === 'gold' ? 'text-[#FFBE0B]' : lastEarnedMedal === 'silver' ? 'text-[#F0F2F5]' : 'text-orange-400'}>
+                    {lastEarnedMedal} Medal
+                  </span>
+                )}
+              </div>
+            )}
+            <p className="text-xs text-[#A2ACBA] font-mono-hud mb-3">
+              Time {formatMs(telemetry.totalTimeMs)}
+              {(telemetry.distanceM ?? 0) > 0 ? ` · ${(telemetry.distanceM ?? 0).toLocaleString()}m` : ''}
+              {telemetry.bestLapMs && !telemetry.isArena ? ` · Best ${formatMs(telemetry.bestLapMs)}` : ''}
             </p>
 
+            {/* Next Car Unlock Progress Bar */}
+            {(() => {
+              const nextLocked = CAR_ROSTER.find((c) => !(saveData.unlockedCars || ['veloce_s7']).includes(c.id));
+              if (!nextLocked) return null;
+              const pct = Math.min(1, saveData.coins / Math.max(1, nextLocked.cost));
+              return (
+                <div className="vdp-surface mb-3 px-3 py-2">
+                  <div className="flex items-center justify-between text-[10px] mb-1.5">
+                    <span className="font-display font-bold uppercase tracking-wider text-[#F0F2F5]">Next: {nextLocked.name}</span>
+                    <span className="font-mono-hud text-[#FFBE0B]">
+                      {saveData.coins.toLocaleString()} / {nextLocked.cost.toLocaleString()} CR
+                    </span>
+                  </div>
+                  <div className="vdp-meter-track">
+                    <div
+                      className="vdp-meter-fill bg-[#FFBE0B]"
+                      style={{ transform: `scaleX(${pct})` }}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Race / Stunt Rewards Summary */}
-            <div className="grid grid-cols-2 gap-2.5 mb-3">
-              <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">{t.credits}</span>
-                <span className="font-mono-hud text-sm font-bold text-amber-300 flex items-center gap-1">
-                  <Coins className="w-3.5 h-3.5 text-amber-400" />
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              <div className="vdp-surface px-3.5 py-2 flex items-center justify-between">
+                <span className="text-[11px] font-display uppercase tracking-wider text-[#A2ACBA]">{t.credits}</span>
+                <span className="font-mono-hud text-sm font-bold text-[#FFBE0B] flex items-center gap-1">
+                  <Coins className="w-3.5 h-3.5 text-[#FFBE0B]" />
                   +{rewardAdClaimed ? lastRaceCoins * 2 : lastRaceCoins}
                 </span>
               </div>
-              <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">{t.totalScore}</span>
-                <span className="font-mono-hud text-sm font-bold text-sky-300">
+              <div className="vdp-surface px-3.5 py-2 flex items-center justify-between">
+                <span className="text-[11px] font-display uppercase tracking-wider text-[#A2ACBA]">{t.totalScore}</span>
+                <span className="font-mono-hud text-sm font-bold text-[#F0F2F5]">
                   {lastRaceScore.toLocaleString()}
                 </span>
               </div>
-              <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">{t.bestCombo}</span>
-                <span className="font-mono-hud text-sm font-bold text-amber-300">
+              <div className="vdp-surface px-3.5 py-2 flex items-center justify-between">
+                <span className="text-[11px] font-display uppercase tracking-wider text-[#A2ACBA]">{t.bestCombo}</span>
+                <span className="font-mono-hud text-sm font-bold text-[#FFBE0B]">
                   x{Math.max(1, telemetry.bestDriftCombo)}
                 </span>
               </div>
-              <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                <span className="text-xs text-slate-400">{t.airStunts}</span>
-                <span className="font-mono-hud text-sm font-bold text-cyan-300">
+              <div className="vdp-surface px-3.5 py-2 flex items-center justify-between">
+                <span className="text-[11px] font-display uppercase tracking-wider text-[#A2ACBA]">{t.airStunts}</span>
+                <span className="font-mono-hud text-sm font-bold text-[#00B8D9]">
                   {telemetry.airScore.toLocaleString()}
                 </span>
               </div>
               {telemetry.nearMissCount > 0 && (
-                <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                  <span className="text-xs text-slate-400">{t.nearMisses}</span>
-                  <span className="font-mono-hud text-sm font-bold text-emerald-300">
+                <div className="vdp-surface px-3.5 py-2 flex items-center justify-between">
+                  <span className="text-[11px] font-display uppercase tracking-wider text-[#A2ACBA]">{t.nearMisses}</span>
+                  <span className="font-mono-hud text-sm font-bold text-emerald-400">
                     {telemetry.nearMissCount} (+{telemetry.nearMissScore})
                   </span>
                 </div>
               )}
               {telemetry.isArena && (
-                <div className="bg-slate-900/80 border border-white/10 rounded-xl px-3.5 py-2 flex items-center justify-between">
-                  <span className="text-xs text-slate-400">Stars</span>
-                  <span className="font-mono-hud text-sm font-bold text-amber-300">
-                    ★ {telemetry.starsCollected}/{telemetry.totalStars}
+                <div className="vdp-surface px-3.5 py-2 flex items-center justify-between">
+                  <span className="text-[11px] font-display uppercase tracking-wider text-[#A2ACBA]">Stars</span>
+                  <span className="font-mono-hud text-sm font-bold text-[#FFBE0B]">
+                    {telemetry.starsCollected}/{telemetry.totalStars}
                   </span>
                 </div>
               )}
             </div>
 
             {!telemetry.isArena && (
-              <div className="space-y-1.5 mb-4">
+              <div className="space-y-1 mb-4">
                 {telemetry.standings.map((s) => (
                   <div
                     key={s.id}
-                    className={`flex items-center justify-between px-3.5 py-2 rounded-xl border text-sm ${
+                    className={`flex items-center justify-between px-3 py-1.5 rounded-[3px] border text-xs ${
                       s.isPlayer
-                        ? 'bg-sky-950/60 border-sky-400/50 text-white font-bold'
-                        : 'bg-slate-900/70 border-white/10 text-slate-200'
+                        ? 'bg-[#202834] border-[#FFBE0B]/70 text-[#F0F2F5] font-bold'
+                        : 'bg-[#171D25] border-white/8 text-[#A2ACBA]'
                     }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono-hud w-5 text-slate-400">#{s.rank}</span>
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono-hud w-5 text-[#768294]">#{s.rank}</span>
                       <span
-                        className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                        className="w-2.5 h-2.5 rounded-[2px] border border-white/30 shrink-0"
                         style={{ backgroundColor: s.colorHex }}
                       />
                       <span>{s.name}</span>
                     </div>
-                    <span className="font-mono-hud text-xs text-slate-400">
+                    <span className="font-mono-hud text-[11px] text-[#A2ACBA]">
                       {s.finishTimeMs ? formatMs(s.finishTimeMs) : `Lap ${s.lap}`}
                     </span>
                   </div>
@@ -1746,51 +2444,59 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col gap-2.5">
-              {/* Optional Rewarded Ad Button: 2x Credits */}
+            <div className="flex flex-col gap-2">
               {rewardedAdsSupported && lastRaceCoins > 0 && (
                 <button
                   type="button"
                   disabled={rewardAdClaimed || rewardAdLoading}
                   onClick={onWatchRewardedAd}
-                  className={`w-full py-3 px-4 rounded-xl font-display font-bold text-sm tracking-wide transition-colors flex items-center justify-center gap-2 ${
+                  className={`w-full py-2.5 px-4 rounded-[4px] border font-display font-bold uppercase tracking-wider text-xs transition-colors flex items-center justify-center gap-2 ${
                     rewardAdClaimed
-                      ? 'bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 cursor-default'
+                      ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-400 cursor-default'
                       : rewardAdLoading
-                      ? 'bg-amber-900/60 border border-amber-400/30 text-amber-200 cursor-wait'
-                      : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shadow-md'
+                        ? 'bg-[#222A35] border-white/10 text-[#A2ACBA] cursor-wait'
+                        : 'vdp-btn-secondary text-[#FFBE0B] border-[#FFBE0B]/45'
                   }`}
                 >
                   <Tv className="w-4 h-4" />
                   <span>
                     {rewardAdClaimed
-                      ? `2x Credits Claimed (+${lastRaceCoins} Bonus)`
+                      ? `2x Credits Claimed (+${lastRaceCoins})`
                       : rewardAdLoading
-                      ? 'Loading Ad...'
-                      : `Watch an ad to double credits (+${lastRaceCoins})`}
+                        ? 'Loading Ad...'
+                        : `Watch Ad · Double Credits (+${lastRaceCoins})`}
                   </span>
                 </button>
               )}
 
-              {telemetry.levelId < 4 && (
+              {telemetry.damageStage > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onRepairVehicle?.()}
+                  className="vdp-btn-secondary w-full py-2.5 px-4 border-emerald-500/45 text-emerald-400 text-xs font-display uppercase tracking-wider flex items-center justify-center gap-2"
+                >
+                  <Wrench className="w-4 h-4" />
+                  <span>Repair Vehicle</span>
+                </button>
+              )}
+
+              {compatibleTracks.length > 1 && (
                 <button
                   type="button"
                   onClick={onNextLevel}
-                  className="w-full py-3.5 px-5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-display text-lg font-bold transition-colors cursor-pointer flex items-center justify-center gap-2"
+                  className="vdp-btn-primary w-full py-3 px-5 text-lg flex items-center justify-center gap-2"
                 >
-                  <span>{telemetry.levelId === 3 ? 'Try Stunt Arena' : 'Next Track'}</span>
+                  <span>Next Track</span>
                   <ArrowRight className="w-5 h-5" />
                 </button>
               )}
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={onStartRace}
-                  className={`py-3 px-4 rounded-xl font-semibold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2 ${
-                    telemetry.levelId === 4
-                      ? 'col-span-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-base'
-                      : 'bg-slate-800 hover:bg-slate-700 text-white'
+                  className={`py-2.5 px-4 text-sm flex items-center justify-center gap-2 ${
+                    compatibleTracks.length <= 1 ? 'vdp-btn-primary' : 'vdp-btn-secondary font-display uppercase tracking-wider'
                   }`}
                 >
                   <RotateCcw className="w-4 h-4" />
@@ -1800,7 +2506,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <button
                   type="button"
                   onClick={onReturnToMenu}
-                  className="py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-slate-200 font-semibold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2"
+                  className="vdp-btn-secondary py-2.5 px-4 text-sm font-display uppercase tracking-wider flex items-center justify-center gap-2"
                 >
                   <MapPin className="w-4 h-4" />
                   <span>Tracks & Garage</span>
@@ -1811,19 +2517,33 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Bottom Controls & Speedometer Row */}
+      {/* Bottom Controls & Motorsport Telemetry Row */}
       {isPlaying && (
         <div className="race-controls fixed bottom-[12px] left-[12px] right-[12px] z-60 grid items-end gap-2">
-          {showDrivingTip && (
-            <p className="pointer-events-none absolute bottom-full left-1/2 mb-3 w-max max-w-full -translate-x-1/2 rounded-lg bg-slate-950/90 px-3 py-2 text-center text-xs text-white">
-              {oneHanded ? 'Hold to drive · Slide left/right to steer, down to drift, up to boost'
-                : touchControlsEnabled ? 'Hold Accelerate · Steer and brake to drift · Reset / Slow-Mo above'
-                : 'WASD / Arrows to drive · Shift / Space Nitro · R Reset · B Slow-Mo · C Camera'}
-            </p>
+          {(showDrivingTip || (telemetry.phase === 'racing' && ftueHintFlags && !ftueHintFlags.drifted)) && (
+            <div className="pointer-events-none absolute bottom-full left-1/2 mb-3 w-max max-w-full -translate-x-1/2 vdp-hud-panel px-3 py-1.5 text-center text-[11px] font-medium text-[#F0F2F5]">
+              {showDrivingTip
+                ? oneHanded
+                  ? 'Hold to drive · Slide left/right to steer, down to drift, up to boost'
+                  : isCasualAutoAccel
+                    ? 'Auto-Gas Active · Tap Left/Right to steer · Hold Nitro for boost'
+                    : touchControlsEnabled
+                      ? 'Hold Accelerate · Steer and brake to drift · Reset / Slow-Mo above'
+                      : 'WASD / Arrows to drive · Shift / Space Nitro · R Reset · C Camera'
+                : !ftueHintFlags?.drifted
+                  ? touchControlsEnabled
+                    ? 'Hold Steer + Brake in turns to Drift & charge Nitro'
+                    : 'Hold Turn + S/Down to Drift & charge Nitro'
+                  : !ftueHintFlags?.boosted
+                    ? touchControlsEnabled
+                      ? 'Tap Nitro when charged for top speed'
+                      : 'Press Space / Shift for Nitro boost'
+                    : null}
+            </div>
           )}
           {oneHanded && (
             <button type="button" aria-label="One-thumb driving pad"
-              className="thumb-pad pointer-events-auto touch-none rounded-xl border border-sky-400/60 bg-slate-950/85 px-3 text-sm font-bold text-sky-200"
+              className="thumb-pad pointer-events-auto touch-none vdp-hud-panel border-[#00B8D9]/55 px-3 text-sm font-display font-bold uppercase tracking-wider text-[#F0F2F5]"
               onPointerDown={(event) => {
                 if (thumbPointer.current !== null) return;
                 thumbPointer.current = event.pointerId;
@@ -1832,21 +2552,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               }}
               onPointerMove={applyThumb} onPointerUp={releaseThumb}
               onPointerCancel={releaseThumb} onLostPointerCapture={releaseThumb}>
-              <span className="block text-xs">Nitro ↑</span>
+              <span className="block text-[11px] text-[#00B8D9]">Nitro ↑</span>
               <span className="my-2 block">‹ Steer ›</span>
-              <span className="block text-xs">Brake ↓</span>
+              <span className="block text-[11px] text-red-400">Brake ↓</span>
             </button>
           )}
-          {/* Bottom-Left: Touch Steering Pads + Brake [S] Pedal */}
+          {/* Bottom-Left: Touch Steering Pads + Brake Pedal */}
           {touchControlsEnabled && !oneHanded && (
           <div className="steering-pedals pointer-events-auto flex items-end gap-[9px] sm:gap-[15px] mb-6 sm:mb-7 ml-[10px]">
             <button
               type="button"
               {...holdHandlers('steerLeft')}
-              className={`h-14 w-14 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`touch-none h-14 w-14 rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer ${
                 inputState.steerLeft
-                  ? 'bg-sky-500 border-sky-300 text-slate-950'
-                  : 'bg-slate-950/80 border-white/15 text-slate-200 hover:bg-slate-900'
+                  ? 'bg-[#FFBE0B] border-[#FFBE0B] text-[#080B10]'
+                  : 'vdp-hud-panel text-[#F0F2F5]'
               }`}
               aria-label="Steer Left"
             >
@@ -1856,10 +2576,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <button
               type="button"
               {...holdHandlers('steerRight')}
-              className={`h-14 w-14 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`touch-none h-14 w-14 rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer ${
                 inputState.steerRight
-                  ? 'bg-sky-500 border-sky-300 text-slate-950'
-                  : 'bg-slate-950/80 border-white/15 text-slate-200 hover:bg-slate-900'
+                  ? 'bg-[#FFBE0B] border-[#FFBE0B] text-[#080B10]'
+                  : 'vdp-hud-panel text-[#F0F2F5]'
               }`}
               aria-label="Steer Right"
             >
@@ -1869,10 +2589,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <button
               type="button"
               {...holdHandlers('brake')}
-              className={`h-14 px-5 rounded-xl border font-display font-bold text-sm tracking-wide transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`touch-none h-14 px-5 rounded-[4px] border font-display font-bold uppercase tracking-wider text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 inputState.brake
-                  ? 'bg-rose-600 border-rose-300 text-white'
-                  : 'bg-slate-950/85 border-rose-500/40 text-rose-300 hover:bg-slate-900'
+                  ? 'bg-red-600 border-red-400 text-[#F0F2F5]'
+                  : 'vdp-hud-panel border-red-500/45 text-red-400'
               }`}
             >
               Brake
@@ -1880,48 +2600,48 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           </div>
           )}
 
-          {/* Bottom-Right: Translucent Racing Telemetry (Speed / Gear / RPM / Nitro) */}
+          {/* Bottom-Right: Compact Motorsport Instrumentation (Speed / Gear / RPM / Nitro) */}
           <div className={`race-speed pointer-events-auto flex min-w-0 flex-col items-end gap-2 ${touchControlsEnabled && !oneHanded ? 'mb-6 sm:mb-7' : ''}`}>
             <div
-              className={`rounded-xl border px-3.5 py-2 shadow-xl w-full min-w-0 sm:w-[218px] transition-colors ${
-                telemetry.isBoosting
-                  ? 'bg-slate-950/78 border-cyan-400/50'
-                  : 'bg-slate-950/72 border-white/12'
+              className={`vdp-hud-panel px-3.5 py-2.5 w-full min-w-0 sm:w-[224px] transition-colors ${
+                telemetry.isBoosting ? 'border-[#00B8D9]/70 vdp-hud-accent-cyan' : 'vdp-hud-accent-gold'
               }`}
             >
               <div className="flex items-end justify-between gap-3">
                 <div className="flex items-baseline gap-1.5">
-                  <span className="font-display text-4xl sm:text-[42px] font-bold italic tracking-tight text-white leading-none font-mono-hud">
+                  <span className="font-display text-4xl sm:text-[46px] font-extrabold tracking-tight text-[#F0F2F5] leading-none font-mono-hud">
                     {String(telemetry.speedKmh).padStart(3, '0')}
                   </span>
-                  <span className="text-[10px] font-semibold tracking-wider text-slate-400">KM/H</span>
+                  <span className="text-[10px] font-display font-bold uppercase tracking-widest text-[#A2ACBA]">KM/H</span>
                 </div>
-                <div className="flex flex-col items-end leading-none pb-0.5">
-                  <span className="text-[8px] font-bold tracking-widest text-slate-400 uppercase">Gear</span>
-                  <span className="font-display text-xl font-bold italic text-amber-400 font-mono-hud">
+                <div className="flex flex-col items-end leading-none pb-0.5 border-l border-white/12 pl-3">
+                  <span className="text-[9px] font-display font-bold tracking-widest text-[#768294] uppercase">Gear</span>
+                  <span className="font-display text-2xl font-extrabold text-[#FFBE0B] font-mono-hud">
                     {telemetry.gear}
                   </span>
                 </div>
               </div>
 
-              <div className="mt-1.5 h-1 w-full rounded-full bg-white/10 overflow-hidden">
+              {/* RPM Tachometer Strip */}
+              <div className="mt-2 h-[4px] w-full bg-white/10 overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-transform duration-75 origin-left"
+                  className={`h-full transition-transform duration-75 origin-left ${
+                    telemetry.rpmRatio > 0.86 ? 'bg-red-500' : telemetry.rpmRatio > 0.65 ? 'bg-[#FFBE0B]' : 'bg-[#F0F2F5]'
+                  }`}
                   style={{ transform: `scaleX(${Math.max(0.05, telemetry.rpmRatio)})` }}
                 />
               </div>
 
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-[9px] font-bold tracking-widest uppercase text-sky-400">N2O</span>
-                <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+              {/* Telemetry Cyan Nitro Gauge */}
+              <div className="mt-2 flex items-center gap-2">
+                <span className="text-[9px] font-display font-bold tracking-widest uppercase text-[#00B8D9]">N2O</span>
+                <div className="flex-1 vdp-meter-track">
                   <div
-                    className={`h-full transition-transform duration-75 origin-left ${
-                      telemetry.isBoosting ? 'bg-cyan-300' : 'bg-sky-500'
-                    }`}
+                    className={`vdp-meter-fill ${telemetry.isBoosting ? 'bg-[#F0F2F5]' : 'bg-[#00B8D9]'}`}
                     style={{ transform: `scaleX(${Math.max(0, telemetry.nitro / 100)})` }}
                   />
                 </div>
-                <span className="text-[10px] font-mono-hud font-semibold text-slate-300 w-7 text-right">
+                <span className="text-[10px] font-mono-hud font-bold text-[#F0F2F5] w-8 text-right">
                   {Math.round(telemetry.nitro)}%
                 </span>
               </div>
@@ -1932,27 +2652,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <button
                 type="button"
                 {...holdHandlers('nitro')}
-                className={`h-14 px-4 rounded-xl border font-display font-bold text-sm tracking-wide flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`touch-none h-14 px-4 rounded-[4px] border font-display font-bold uppercase tracking-wider text-sm flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   telemetry.isBoosting || inputState.nitro
-                    ? 'bg-sky-400 border-white text-slate-950'
-                    : 'bg-slate-950/85 border-sky-400/50 text-sky-300 hover:bg-slate-900'
+                    ? 'bg-[#00B8D9] border-[#00B8D9] text-[#080B10]'
+                    : 'vdp-hud-panel border-[#00B8D9]/50 text-[#00B8D9]'
                 }`}
               >
                 <Zap className="w-4 h-4" />
                 <span>Nitro</span>
               </button>
 
-              <button
-                type="button"
-                {...holdHandlers('accelerate')}
-                className={`h-14 px-5 rounded-xl border font-display font-bold text-sm tracking-wide transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  inputState.accelerate
-                    ? 'bg-emerald-500 border-emerald-200 text-slate-950'
-                    : 'bg-slate-950/85 border-emerald-500/45 text-emerald-300 hover:bg-slate-900'
-                }`}
-              >
-                Accelerate
-              </button>
+              {!isCasualAutoAccel && (
+                <button
+                  type="button"
+                  {...holdHandlers('accelerate')}
+                  className={`touch-none h-14 px-5 rounded-[4px] border font-display font-bold uppercase tracking-wider text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    inputState.accelerate
+                      ? 'bg-[#FFBE0B] border-[#FFBE0B] text-[#080B10]'
+                      : 'vdp-hud-panel border-[#FFBE0B]/50 text-[#FFBE0B]'
+                  }`}
+                >
+                  Accelerate
+                </button>
+              )}
+              {isCasualAutoAccel && (
+                <span className="vdp-hud-panel h-14 px-3.5 text-[#A2ACBA] font-display uppercase tracking-wider text-[11px] font-bold flex items-center justify-center whitespace-nowrap">
+                  Auto-Gas
+                </span>
+              )}
             </div>
             )}
           </div>

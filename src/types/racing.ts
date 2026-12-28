@@ -1,10 +1,48 @@
-export type CameraMode = 'chase' | 'cockpit' | 'hood' | 'far';
+export type CameraMode = 'chase' | 'cockpit' | 'hood' | 'far' | 'overview' | 'orbit';
 
-export type GameMode = 'race' | 'time_trial' | 'trick' | 'traffic' | 'free_drive';
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+
+export type ShowroomPreset = 'three_quarter' | 'front' | 'rear' | 'side' | 'top';
+
+export type GameMode =
+  | 'race'
+  | 'time_trial'
+  | 'trick'
+  | 'traffic'
+  | 'free_drive'
+  | 'drift'
+  | 'adventure';
+
+export type TrackCategory = 'circuit' | 'drift' | 'stunt' | 'adventure';
+
+export type LapCountOption = 1 | 3 | 5;
 
 export type TimeOfDay = 'day' | 'night';
 
 export type LanguageCode = 'en' | 'es' | 'pt' | 'ru' | 'tr' | 'de' | 'id';
+
+export type ControlLayout = 'casual' | 'advanced';
+
+export type UpgradeKey =
+  | 'engine'
+  | 'tires'
+  | 'handling'
+  | 'nitro'
+  | 'durability'
+  | 'recovery';
+
+export interface CarUpgrades {
+  engine: number;
+  tires: number;
+  handling: number;
+  nitro: number;
+  durability?: number;
+  recovery?: number;
+}
+
+export type DroneId = 'none' | 'scout' | 'slipstream' | 'magnet';
+
+export type DriftMedal = 'none' | 'bronze' | 'silver' | 'gold';
 
 export interface ActiveMissionState {
   index: number;
@@ -18,9 +56,9 @@ export interface ActiveMissionState {
 
 export type RacePhase = 'menu' | 'countdown' | 'racing' | 'paused' | 'finished';
 
-export type LevelId = 1 | 2 | 3 | 4;
+export type LevelId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
-export type LevelDifficulty = 'Easy' | 'Medium' | 'Hard' | 'Stunt';
+export type LevelDifficulty = 'Easy' | 'Medium' | 'Hard' | 'Stunt' | 'Pro Drift' | 'Endless';
 
 export type PaintFinishId =
   | 'liquid_silver'
@@ -64,12 +102,29 @@ export interface CarCustomization {
   underglowId?: UnderglowId;
 }
 
+export type LevelTheme =
+  | 'coastal'
+  | 'canyon'
+  | 'alpine'
+  | 'arena'
+  | 'drift_foundry'
+  | 'neon_docks'
+  | 'serpent'
+  | 'desert_drift'
+  | 'horizon';
+
 export interface LevelConfig {
   id: LevelId;
+  slug?: string;
   name: string;
   difficulty: LevelDifficulty;
   subtitle: string;
   description: string;
+  category: TrackCategory;
+  supportedModes: GameMode[];
+  objectives?: string[];
+  defaultTimeOfDay?: TimeOfDay;
+  unlockCost?: number;
   roadHalfWidth: number;
   shoulderHalfWidth: number;
   guardrailOffset: number;
@@ -84,8 +139,10 @@ export interface LevelConfig {
   hemiSkyHex: number;
   hemiGroundHex: number;
   hemiIntensity: number;
-  theme: 'coastal' | 'canyon' | 'alpine' | 'arena';
+  theme: LevelTheme;
   isArena?: boolean;
+  isDriftTrack?: boolean;
+  isAdventure?: boolean;
 }
 
 export interface InputState {
@@ -157,6 +214,7 @@ export interface HudTelemetry {
   starsCollected: number;
   totalStars: number;
   damageStage: 0 | 1 | 2 | 3;
+  maxDamageStage?: number;
   reviveAvailable: boolean;
   showReviveCard: boolean;
   slowMoActive: boolean;
@@ -167,8 +225,8 @@ export interface HudTelemetry {
   isOffTrack: boolean;
   isRespawning: boolean;
   respawnTimer: number;
-  nextRingAngle?: number | null; // radians relative to player heading (0 = straight ahead)
-  nextRingDist?: number | null;  // meters to nearest ready Nitro ring
+  nextRingAngle?: number | null;
+  nextRingDist?: number | null;
   foundrySector?: 'yard' | 'mid' | 'sky';
   foundryGrounded?: number;
   foundryAltitudeM?: number;
@@ -178,6 +236,26 @@ export interface HudTelemetry {
   foundryCleanLandings?: number;
   foundryChain?: number;
   foundryMultiplier?: number;
+  // Professional Drift telemetry
+  driftSlipDeg?: number;
+  driftActivePoints?: number;
+  driftTransitions?: number;
+  driftClipHits?: number;
+  driftZoneValid?: boolean;
+  driftCleanRun?: boolean;
+  driftAssist?: boolean;
+  // Foundry Drift Park specific event telemetry
+  foundryDriftEvent?: string;
+  foundryDriftEventName?: string;
+  foundryDriftObjective?: string;
+  foundryDriftSection?: string;
+  foundryDriftUnlimited?: boolean;
+  foundryDriftActive?: boolean;
+  // Horizon Highway Adventure telemetry
+  horizonRegion?: string;
+  horizonCheckpointM?: number;
+  horizonBestM?: number;
+  horizonDrone?: DroneId;
   sharpTurnAlert: 'left' | 'right' | null;
   lap: number;
   totalLaps: number;
@@ -189,6 +267,9 @@ export interface HudTelemetry {
   countdownValue: number; // 3, 2, 1, 0 (GO)
   phase: RacePhase;
   cameraMode: CameraMode;
+  graphicsQuality?: GraphicsQuality;
+  autoScaledQuality?: boolean;
+  distanceM?: number;
   audioMuted: boolean;
   standings: Array<{
     id: string;

@@ -1,5 +1,43 @@
 @import "tailwindcss";
 
+/* ============================================================================
+   VELOCITY DRIFT PRO — INDUSTRIAL MOTORSPORT DESIGN SYSTEM
+   Tokens, automotive typography, chamfered action controls, tabs, meters & HUD
+   Zero external font requests · No backdrop-filter over WebGL · Reduced-motion safe
+   ============================================================================ */
+
+:root {
+  --vdp-bg: #080b10;
+  --vdp-surface: #171d25;
+  --vdp-surface-alpha: rgba(15, 20, 27, 0.93);
+  --vdp-surface-hud: rgba(10, 14, 20, 0.8);
+  --vdp-elevated: #222a35;
+  --vdp-elevated-hover: #2b3544;
+  --vdp-text: #f0f2f5;
+  --vdp-text-secondary: #a2acba;
+  --vdp-text-muted: #768294;
+  --vdp-gold: #ffbe0b;
+  --vdp-gold-hover: #ffd147;
+  --vdp-gold-dim: rgba(255, 190, 11, 0.14);
+  --vdp-cyan: #00b8d9;
+  --vdp-cyan-dim: rgba(0, 184, 217, 0.14);
+  --vdp-success: #22c55e;
+  --vdp-success-dim: rgba(34, 197, 94, 0.14);
+  --vdp-danger: #ef4444;
+  --vdp-danger-dim: rgba(239, 68, 68, 0.14);
+  --vdp-border: rgba(240, 242, 245, 0.11);
+  --vdp-border-strong: rgba(240, 242, 245, 0.22);
+  --vdp-radius-sm: 3px;
+  --vdp-radius-md: 4px;
+  --vdp-radius-lg: 6px;
+  --vdp-shadow-panel: 0 20px 50px rgba(0, 0, 0, 0.55);
+  --vdp-shadow-hud: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --vdp-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --vdp-font-display: "Bahnschrift", "DIN Condensed", "Roboto Condensed", "Arial Narrow", "Franklin Gothic Medium", system-ui, sans-serif;
+  --vdp-font-body: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --vdp-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 @layer base {
   html,
   body,
@@ -10,23 +48,307 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #060911;
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: var(--vdp-bg);
+    color: var(--vdp-text);
+    font-family: var(--vdp-font-body);
     -webkit-tap-highlight-color: transparent;
     -webkit-touch-callout: none;
     user-select: none;
     touch-action: none;
     overscroll-behavior: none;
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--vdp-gold);
+    outline-offset: 2px;
+  }
 }
 
+/* Automotive Typography */
 .font-display {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--vdp-font-display);
+  font-feature-settings: "tnum" 1;
 }
 
 .font-mono-hud {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--vdp-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.vdp-wordmark {
+  font-family: var(--vdp-font-display);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1;
+  color: var(--vdp-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.vdp-wordmark-mark {
+  display: inline-block;
+  width: 4px;
+  height: 1.05em;
+  background: var(--vdp-gold);
+  transform: skewX(-16deg);
+  flex-shrink: 0;
+}
+
+/* Surfaces & Panels */
+.vdp-panel {
+  background: var(--vdp-surface-alpha);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-lg);
+  box-shadow: var(--vdp-shadow-panel);
+  color: var(--vdp-text);
+}
+
+.vdp-surface {
+  background: var(--vdp-surface);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-md);
+}
+
+.vdp-hud-panel {
+  background: var(--vdp-surface-hud);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-md);
+  box-shadow: var(--vdp-shadow-hud);
+  color: var(--vdp-text);
+}
+
+.vdp-hud-accent-gold {
+  border-top: 2px solid var(--vdp-gold);
+}
+
+.vdp-hud-accent-cyan {
+  border-top: 2px solid var(--vdp-cyan);
+}
+
+/* Motorsport Buttons */
+.vdp-btn-primary {
+  background: var(--vdp-gold);
+  color: #080b10;
+  font-family: var(--vdp-font-display);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-radius: var(--vdp-radius-md);
+  border: 1px solid rgba(255, 224, 130, 0.5);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  transition: background-color 120ms var(--vdp-ease), transform 90ms var(--vdp-ease), opacity 120ms ease;
+  cursor: pointer;
+}
+
+.vdp-btn-primary:hover:not(:disabled) {
+  background: var(--vdp-gold-hover);
+}
+
+.vdp-btn-primary:active:not(:disabled) {
+  transform: translateY(1px) scale(0.992);
+}
+
+.vdp-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vdp-btn-secondary {
+  background: var(--vdp-elevated);
+  color: var(--vdp-text);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-md);
+  font-weight: 700;
+  transition: background-color 120ms var(--vdp-ease), border-color 120ms var(--vdp-ease), transform 90ms var(--vdp-ease), color 120ms ease;
+  cursor: pointer;
+}
+
+.vdp-btn-secondary:hover:not(:disabled) {
+  background: var(--vdp-elevated-hover);
+  border-color: var(--vdp-border-strong);
+}
+
+.vdp-btn-secondary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.vdp-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Unified Navigation Tabs */
+.vdp-tab-group {
+  display: inline-flex;
+  align-items: center;
+  background: var(--vdp-bg);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+
+.vdp-tab {
+  font-family: var(--vdp-font-display);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-radius: var(--vdp-radius-sm);
+  color: var(--vdp-text-secondary);
+  transition: background-color 140ms var(--vdp-ease), color 140ms ease, border-color 140ms ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vdp-tab:hover:not(.is-active) {
+  color: var(--vdp-text);
+  background: rgba(240, 242, 245, 0.06);
+}
+
+.vdp-tab.is-active {
+  background: var(--vdp-gold);
+  color: #080b10;
+}
+
+/* Segmented Mode / Option Controls */
+.vdp-mode-btn {
+  background: transparent;
+  color: var(--vdp-text-secondary);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-sm);
+  font-family: var(--vdp-font-display);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition: background-color 130ms var(--vdp-ease), color 130ms ease, border-color 130ms ease, transform 90ms ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vdp-mode-btn:hover:not(.is-active) {
+  color: var(--vdp-text);
+  border-color: var(--vdp-border-strong);
+  background: var(--vdp-elevated);
+}
+
+.vdp-mode-btn.is-active {
+  background: var(--vdp-elevated);
+  color: var(--vdp-gold);
+  border-color: var(--vdp-gold);
+  box-shadow: inset 0 -2px 0 var(--vdp-gold);
+}
+
+.vdp-mode-btn:active {
+  transform: translateY(1px);
+}
+
+/* Cinematic Track Card */
+.vdp-track-card {
+  background: var(--vdp-surface);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-md);
+  transition: border-color 150ms var(--vdp-ease), background-color 150ms var(--vdp-ease), transform 120ms var(--vdp-ease);
+  overflow: hidden;
+  position: relative;
+}
+
+.vdp-track-card:hover {
+  border-color: var(--vdp-border-strong);
+  background: #1c232d;
+}
+
+.vdp-track-card.is-selected {
+  border-color: var(--vdp-gold);
+  background: #1b222c;
+  box-shadow: 0 0 0 1px var(--vdp-gold), 0 10px 24px rgba(0, 0, 0, 0.42);
+}
+
+.vdp-track-card.is-selected::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--vdp-gold);
+  z-index: 2;
+}
+
+/* Garage Roster Item */
+.vdp-roster-item {
+  background: var(--vdp-surface);
+  border: 1px solid var(--vdp-border);
+  border-radius: var(--vdp-radius-md);
+  transition: border-color 130ms var(--vdp-ease), background-color 130ms var(--vdp-ease), transform 90ms ease;
+  cursor: pointer;
+}
+
+.vdp-roster-item:hover {
+  background: var(--vdp-elevated);
+  border-color: var(--vdp-border-strong);
+}
+
+.vdp-roster-item:active {
+  transform: scale(0.992);
+}
+
+.vdp-roster-item.is-equipped {
+  background: #202834;
+  border-color: var(--vdp-gold);
+  box-shadow: inset 3px 0 0 var(--vdp-gold);
+}
+
+.vdp-roster-item.is-preview {
+  background: #142430;
+  border-color: var(--vdp-cyan);
+  box-shadow: inset 3px 0 0 var(--vdp-cyan);
+}
+
+/* Technical Performance Meter */
+.vdp-meter-track {
+  height: 5px;
+  width: 100%;
+  background: rgba(240, 242, 245, 0.1);
+  border-radius: 1px;
+  overflow: hidden;
+  position: relative;
+}
+
+.vdp-meter-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  transition: transform 220ms var(--vdp-ease);
+}
+
+/* Panel entry microinteraction (compositor-only) */
+@keyframes vdp-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.vdp-enter {
+  animation: vdp-enter 180ms var(--vdp-ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vdp-enter,
+  .nitro-speed-lines {
+    animation: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @keyframes speedline-spin {
@@ -44,14 +366,36 @@
 .nitro-speed-lines {
   background: repeating-conic-gradient(
     from 0deg at 50% 50%,
-    rgba(56, 189, 248, 0.22) 0deg 1.2deg,
-    transparent 1.2deg 9deg,
-    rgba(255, 255, 255, 0.14) 9deg 9.7deg,
-    transparent 9.7deg 18deg
+    rgba(0, 184, 217, 0.2) 0deg 1.1deg,
+    transparent 1.1deg 9deg,
+    rgba(240, 242, 245, 0.12) 9deg 9.6deg,
+    transparent 9.6deg 18deg
   );
   mask-image: radial-gradient(circle at center, transparent 36%, black 85%);
   -webkit-mask-image: radial-gradient(circle at center, transparent 36%, black 85%);
   animation: speedline-spin 0.28s linear infinite;
+}
+
+/* Custom sleek scrollbar for roster & track panel */
+.game-panel::-webkit-scrollbar,
+.garage-aside .overflow-y-auto::-webkit-scrollbar {
+  width: 5px;
+}
+
+.game-panel::-webkit-scrollbar-track,
+.garage-aside .overflow-y-auto::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.game-panel::-webkit-scrollbar-thumb,
+.garage-aside .overflow-y-auto::-webkit-scrollbar-thumb {
+  background: rgba(162, 172, 186, 0.28);
+  border-radius: 3px;
+}
+
+.game-panel::-webkit-scrollbar-thumb:hover,
+.garage-aside .overflow-y-auto::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 190, 11, 0.55);
 }
 
 .game-hud {
@@ -74,8 +418,8 @@
     bottom: 0 !important;
     width: 280px !important;
     max-height: 100% !important;
-    border-radius: 1rem 0 0 1rem !important;
-    border-left: 1px solid rgba(255, 255, 255, 0.15) !important;
+    border-radius: 0 !important;
+    border-left: 1px solid var(--vdp-border) !important;
     border-top: 0 !important;
   }
   .garage-showroom {
@@ -89,22 +433,22 @@
 
 @media (max-width: 639px) {
   .race-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .race-speed > :first-child { padding: 0.4rem 0.5rem; }
-  .race-speed > :first-child .text-4xl { font-size: 1.4rem; }
+  .race-speed > :first-child { padding: 0.4rem 0.55rem; }
+  .race-speed > :first-child .text-4xl { font-size: 1.5rem; }
   .race-speed > :first-child .text-lg { font-size: 1rem; }
   .steering-pedals button, .drive-pedals button {
-    min-width: 42px;
-    height: 42px;
-    padding-inline: 0.25rem;
-    font-size: 0.6rem;
+    min-width: 44px;
+    height: 44px;
+    padding-inline: 0.3rem;
+    font-size: 0.65rem;
   }
   .steering-pedals button { width: auto; }
 }
 
 @media (min-width: 640px) {
   .game-hud {
-    padding: max(1.25rem, env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right))
-      max(1.25rem, env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+    padding: max(1.1rem, env(safe-area-inset-top)) max(1.1rem, env(safe-area-inset-right))
+      max(1.1rem, env(safe-area-inset-bottom)) max(1.1rem, env(safe-area-inset-left));
   }
 }
 
@@ -116,54 +460,61 @@
   .race-stats > :nth-child(2) { flex-wrap: wrap; gap: 0.15rem 0.4rem; padding-inline: 0.35rem; }
 }
 
-/* Scoped Skyline Foundry Stunt Arena HUD styles (no backdrop-filter over WebGL) */
+/* Scoped Skyline Foundry Stunt Arena HUD styles — aligned to Industrial Motorsport palette */
 .stunt-arena-sectors {
   display: flex;
   flex-wrap: nowrap;
   gap: 0.25rem;
-  background: rgba(16, 35, 46, 0.88);
-  border: 1px solid rgba(82, 107, 119, 0.72);
-  border-top: 2px solid #ffc34d;
-  border-radius: 0.5rem;
+  background: rgba(10, 14, 20, 0.88);
+  border: 1px solid var(--vdp-border);
+  border-top: 2px solid var(--vdp-gold);
+  border-radius: var(--vdp-radius-md);
   padding: 0.25rem;
-  box-shadow: 0 6px 16px rgba(10, 26, 36, 0.35);
+  box-shadow: var(--vdp-shadow-hud);
 }
 
 .stunt-arena-sector-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  padding: 0.25rem 0.45rem;
-  border-radius: 0.35rem;
-  border: 1px solid rgba(82, 109, 121, 0.65);
-  background: rgba(23, 44, 55, 0.9);
-  color: #e6f1f5;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--vdp-radius-sm);
+  border: 1px solid var(--vdp-border);
+  background: var(--vdp-elevated);
+  color: var(--vdp-text);
+  font-family: var(--vdp-font-display);
   font-size: 10px;
   font-weight: 700;
+  letter-spacing: 0.04em;
   line-height: 1;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .stunt-arena-sector-btn:hover {
-  background: rgba(54, 85, 100, 0.95);
+  background: var(--vdp-elevated-hover);
+  border-color: var(--vdp-border-strong);
 }
 
 .stunt-arena-sector-btn:focus-visible {
-  outline: 2px solid #ffc34d;
+  outline: 2px solid var(--vdp-gold);
   outline-offset: 2px;
 }
 
 .stunt-arena-sector-btn.is-active {
-  border-color: #ffc34d;
-  background: rgba(52, 67, 57, 0.95);
-  color: #fef3c7;
+  border-color: var(--vdp-gold);
+  background: var(--vdp-gold);
+  color: #080b10;
 }
 
 .stunt-arena-sector-idx {
-  color: #ffc34d;
-  font-weight: 900;
+  color: var(--vdp-gold);
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+.stunt-arena-sector-btn.is-active .stunt-arena-sector-idx {
+  color: #080b10;
 }
 
 .stunt-arena-contact {
@@ -172,22 +523,23 @@
   gap: 0.25rem;
   font-size: 10px;
   letter-spacing: 0.04em;
-  color: #a9c4cf;
+  color: var(--vdp-text-secondary);
 }
 
 .stunt-arena-wheel-pip {
   width: 4px;
   height: 9px;
   border-radius: 1px;
-  background: #50616a;
+  background: #3a4454;
 }
 
 .stunt-arena-wheel-pip.is-on {
-  background: #85eac5;
+  background: var(--vdp-cyan);
 }
 
 .stunt-arena-event {
-  color: #7de7f5;
+  color: var(--vdp-gold);
+  font-family: var(--vdp-font-display);
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.06em;
@@ -200,4 +552,3 @@
     font-size: 9px;
   }
 }
-

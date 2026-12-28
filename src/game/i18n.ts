@@ -13,6 +13,8 @@ export interface Translations {
   dailyClaimed: string;
   modeRace: string;
   modeTimeTrial: string;
+  modeDrift: string;
+  modeAdventure: string;
   modeTrick: string;
   modeTraffic: string;
   modeFreeDrive: string;
@@ -63,8 +65,10 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     nitroBoosted: '100% Nitro Ready',
     dailyCrate: 'Daily Crate',
     dailyClaimed: 'Claimed',
-    modeRace: 'Race',
+    modeRace: 'Circuit Race',
     modeTimeTrial: 'Time Trial',
+    modeDrift: 'Drift Event',
+    modeAdventure: 'Horizon Highway',
     modeTrick: 'Trick',
     modeTraffic: 'Traffic Run',
     modeFreeDrive: 'Free Drive',
@@ -105,6 +109,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     dailyClaimed: 'Reclamado',
     modeRace: 'Carrera',
     modeTimeTrial: 'Contrarreloj',
+    modeDrift: 'Evento Drift',
+    modeAdventure: 'Autopista Horizon',
     modeTrick: 'Trucos',
     modeTraffic: 'Tráfico',
     modeFreeDrive: 'Libre',
@@ -145,6 +151,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     dailyClaimed: 'Coletado',
     modeRace: 'Corrida',
     modeTimeTrial: 'Tempo',
+    modeDrift: 'Evento Drift',
+    modeAdventure: 'Rodovia Horizon',
     modeTrick: 'Manobras',
     modeTraffic: 'Trânsito',
     modeFreeDrive: 'Livre',
@@ -185,6 +193,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     dailyClaimed: 'Получено',
     modeRace: 'Гонка',
     modeTimeTrial: 'Время',
+    modeDrift: 'Дрифт',
+    modeAdventure: 'Шоссе Horizon',
     modeTrick: 'Трюки',
     modeTraffic: 'Трафик',
     modeFreeDrive: 'Свободно',
@@ -225,6 +235,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     dailyClaimed: 'Alındı',
     modeRace: 'Yarış',
     modeTimeTrial: 'Zaman',
+    modeDrift: 'Drift',
+    modeAdventure: 'Horizon Yolu',
     modeTrick: 'Akrobasi',
     modeTraffic: 'Trafik',
     modeFreeDrive: 'Serbest',
@@ -265,6 +277,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     dailyClaimed: 'Abgeholt',
     modeRace: 'Rennen',
     modeTimeTrial: 'Zeitfahren',
+    modeDrift: 'Drift-Event',
+    modeAdventure: 'Horizon Highway',
     modeTrick: 'Tricks',
     modeTraffic: 'Verkehr',
     modeFreeDrive: 'Freie Fahrt',
@@ -305,6 +319,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
     dailyClaimed: 'Diklaim',
     modeRace: 'Balapan',
     modeTimeTrial: 'Waktu',
+    modeDrift: 'Event Drift',
+    modeAdventure: 'Horizon Highway',
     modeTrick: 'Trik',
     modeTraffic: 'Lalu Lintas',
     modeFreeDrive: 'Bebas',
@@ -350,6 +366,10 @@ export function getModeLabel(mode: GameMode, t: Translations): string {
       return t.modeRace;
     case 'time_trial':
       return t.modeTimeTrial;
+    case 'drift':
+      return t.modeDrift;
+    case 'adventure':
+      return t.modeAdventure;
     case 'trick':
       return t.modeTrick;
     case 'traffic':
