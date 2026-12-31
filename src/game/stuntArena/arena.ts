@@ -85,8 +85,8 @@ export interface FoundryCollisionResult {
   id?: string;
 }
 
-export const FOUNDRY_YARD_HALF_X = 126;
-export const FOUNDRY_YARD_HALF_Z = 122;
+export const FOUNDRY_YARD_HALF_X = 250;
+export const FOUNDRY_YARD_HALF_Z = 240;
 
 /**
  * Single source of truth for the 5 elliptical yard traffic loops.
@@ -98,7 +98,7 @@ export const FOUNDRY_LANE_RADIUS_X = 5.5;
 export const FOUNDRY_LANE_RADIUS_Z = 40;
 export const FOUNDRY_LANE_CENTER_Z = -8;
 export const FOUNDRY_LANE_COUNT = FOUNDRY_LANE_CENTERS_X.length;
-export const FOUNDRY_TRUCK_COUNT = 10;
+export const FOUNDRY_TRUCK_COUNT = 0;
 
 function makeSurface(
   id: string,
@@ -185,7 +185,7 @@ export const FOUNDRY_SURFACES: FoundrySurface[] = [
 ];
 
 export const FOUNDRY_SPAWNS: Record<FoundrySector, FoundrySpawn> = {
-  yard: { x: 0, y: 0, z: -78, yaw: 0 },
+  yard: { x: 0, y: 0, z: -185, yaw: 0 },
   mid: { x: -58, y: 18, z: -12, yaw: 0 },
   sky: { x: -55, y: 42, z: 95, yaw: Math.PI / 2 },
 };
@@ -213,18 +213,12 @@ export const FOUNDRY_PROPS: FoundryProp[] = Array.from({ length: 15 }, (_, i) =>
  */
 export const FOUNDRY_STATIC_OBSTACLES: FoundryBoxObstacle[] = [
   // 2 gateway arch footings at x=±16.5, z=-64
-  { id: 'arch-w', x: -16.5, z: -64, halfW: 1.5, halfD: 2.3, minY: 0, maxY: 6 },
-  { id: 'arch-e', x: 16.5, z: -64, halfW: 1.5, halfD: 2.3, minY: 0, maxY: 6 },
   // 4 corner cargo containers strictly along perimeter walls
   { id: 'cont-nw', x: -112, z: -114, halfW: 4.9, halfD: 2.0, minY: 0, maxY: 3.6, rotY: 0.08 },
   { id: 'cont-se', x: 112, z: 114, halfW: 4.9, halfD: 2.0, minY: 0, maxY: 3.6, rotY: -0.06 },
   { id: 'cont-sw', x: -116, z: 108, halfW: 2.0, halfD: 4.9, minY: 0, maxY: 3.6, rotY: Math.PI * 0.48 },
   { id: 'cont-ne', x: 116, z: -104, halfW: 2.0, halfD: 4.9, minY: 0, maxY: 3.6, rotY: Math.PI * 0.52 },
   // 4 corner floodlight mast bases
-  { id: 'lamp-nw', x: -122, z: -118, halfW: 0.9, halfD: 0.9, minY: 0, maxY: 22 },
-  { id: 'lamp-ne', x: 122, z: -118, halfW: 0.9, halfD: 0.9, minY: 0, maxY: 22 },
-  { id: 'lamp-sw', x: -122, z: 118, halfW: 0.9, halfD: 0.9, minY: 0, maxY: 22 },
-  { id: 'lamp-se', x: 122, z: 118, halfW: 0.9, halfD: 0.9, minY: 0, maxY: 22 },
 ];
 
 export interface FoundryColumnPlacement {
@@ -277,9 +271,9 @@ export const FOUNDRY_SECTOR_META: FoundrySectorMeta[] = [
   {
     id: 'yard',
     index: '01',
-    name: 'Traffic & Drift Yard',
-    subtitle: '0 m · 5 traffic loops',
-    tip: 'Drift past the five truck loops or take the west ramp to the catwalks.',
+    name: 'Freestyle Stunt Park',
+    subtitle: '0 m · open freestyle',
+    tip: 'Enjoy open drift space and independent jumps without traffic.',
   },
   {
     id: 'mid',
