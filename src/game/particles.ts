@@ -35,6 +35,8 @@ export class EffectsSystem {
   private sparkMesh: THREE.InstancedMesh;
   private sparkSlots: ParticleSlot[] = [];
   private sparkCursor = 0;
+  private readonly sparkDirection = new THREE.Vector3();
+  private readonly sparkUp = new THREE.Vector3(0, 1, 0);
 
   private skidMesh: THREE.InstancedMesh;
   private skidCursor = 0;
@@ -109,10 +111,10 @@ export class EffectsSystem {
     this.group.add(this.puffMesh);
 
     // 2. Pooled Crash Sparks
-    const sparkGeo = new THREE.PlaneGeometry(0.45, 0.45);
+    const sparkGeo = new THREE.CylinderGeometry(0.25, 0.5, 1, 4);
     const sparkMat = new THREE.MeshBasicMaterial({
-      map: textures.sparkParticleMap,
-      color: 0xffd166,
+      color: 0xffffff,
+      toneMapped: false,
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
@@ -140,6 +142,7 @@ export class EffectsSystem {
         baseAlpha: 1,
       });
       this.sparkMesh.setMatrixAt(i, zeroMat);
+      this.sparkMesh.setColorAt(i, new THREE.Color(0xffffff));
     }
     this.sparkMesh.computeBoundingSphere();
     this.group.add(this.sparkMesh);
@@ -294,7 +297,7 @@ export class EffectsSystem {
       slot.vy = 3.5 + Math.random() * 7.5;
       slot.vz = Math.sin(angle) * speed;
       slot.age = 0;
-      slot.maxAge = 0.35 + Math.random() * 0.3;
+      slot.maxAge = 0.18 + Math.random() * 0.24;
       slot.sizeStart = 0.9 + Math.random() * 0.6;
       slot.sizeEnd = 0.08;
     }
@@ -423,13 +426,19 @@ export class EffectsSystem {
 
       const sz = THREE.MathUtils.lerp(s.sizeStart, s.sizeEnd, p);
       this.dummy.position.set(s.x, s.y, s.z);
-      this.dummy.quaternion.copy(camera.quaternion);
-      this.dummy.scale.set(sz, sz, sz);
+      this.sparkDirection.set(s.vx, s.vy, s.vz).normalize();
+      this.dummy.quaternion.setFromUnitVectors(this.sparkUp, this.sparkDirection);
+      this.dummy.scale.set(0.035 * sz, Math.max(0.04, sz * 0.48), 0.035 * sz);
+      this.colorTmp.setRGB(1, 0.85 - p * 0.65, 0.45 * (1 - p)).multiplyScalar(1.4 * (1 - p));
+      this.sparkMesh.setColorAt(i, this.colorTmp);
       this.dummy.updateMatrix();
       this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
       sparkDirty = true;
     }
-    if (sparkDirty) this.sparkMesh.instanceMatrix.needsUpdate = true;
+    if (sparkDirty) {
+      this.sparkMesh.instanceMatrix.needsUpdate = true;
+      if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   public dispose(): void {
