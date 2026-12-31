@@ -118,6 +118,12 @@ function makeSurface(
 export function buildFoundryYardSurfaces(): FoundrySurface[] {
   return [
     makeSurface('yard', 'yard', 0, 0, FOUNDRY_YARD_HALF_X * 2, FOUNDRY_YARD_HALF_Z * 2, 0, 0, 0, 'ground'),
+    makeSurface('freestyle-launch', 'yard', -105, -42, 12, 20, 3, 0, 0.3, 'ramp'),
+    makeSurface('freestyle-landing', 'yard', -105, -10, 14, 20, 3, 0, -0.3, 'ramp'),
+    makeSurface('north-launch', 'yard', 24, 66, 16, 18, 3.6, 0, 0.4, 'ramp'),
+    makeSurface('north-landing', 'yard', 24, 98, 20, 20, 3.6, 0, -0.36, 'ramp'),
+    makeSurface('precision-launch', 'yard', 72, 67, 8, 14, 2.8, 0, 0.4, 'ramp'),
+    makeSurface('precision-landing', 'yard', 72, 94, 10, 18, 2.8, 0, -2.8/9, 'ramp'),
     // West & east banks sit flush against yard outer lanes with clear margin
     makeSurface('west-bowl', 'yard', -86, -18, 12, 72, 2, -0.32, 0, 'bank'),
     makeSurface('east-bowl', 'yard', 86, -18, 12, 72, 2, 0.32, 0, 'bank'),
