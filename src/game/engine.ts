@@ -2842,6 +2842,7 @@ export class RacingEngine {
 
   public pauseFromSystem(): void {
     this.systemPaused = true;
+    this.manualSlowMo = false;
     this.input = {
       accelerate: false,
       brake: false,
@@ -4201,22 +4202,24 @@ export class RacingEngine {
     const apexSample = this.track.getSampleByIndex(trackInfo.sampleIdx + lookSamples + 10);
 
     // Subtle overtaking avoidance if another car is close ahead
-    r.aiOverTakeOffset = THREE.MathUtils.damp(r.aiOverTakeOffset, 0, 2.0, dt);
+    let desiredOvertakeOffset = 0;
+    let nearestAheadSq = 14 * 14;
     for (const other of this.racers) {
       if (other === r) continue;
       const dx = other.x - r.x;
       const dz = other.z - r.z;
       const distSq = dx * dx + dz * dz;
-      if (distSq < 14 * 14) {
+      if (distSq < nearestAheadSq) {
         const fwdDot = dx * Math.sin(r.heading) + dz * Math.cos(r.heading);
         if (fwdDot > 0) {
           const rightDot = dx * Math.cos(r.heading) - dz * Math.sin(r.heading);
-          r.aiOverTakeOffset = rightDot > 0 ? -3.4 : 3.4;
-          break;
+          nearestAheadSq = distSq;
+          desiredOvertakeOffset = rightDot > 0 ? -3.4 : 3.4;
         }
       }
     }
 
+    r.aiOverTakeOffset = THREE.MathUtils.damp(r.aiOverTakeOffset, desiredOvertakeOffset, 3.5, dt);
     const maxLane = this.track.roadHalfWidth - 3.0;
     const desiredLane = THREE.MathUtils.clamp(r.config.laneBias + r.aiOverTakeOffset, -maxLane, maxLane);
     const tx = targetSample.point.x + targetSample.right.x * desiredLane;
