@@ -1898,6 +1898,27 @@ export function createSupercar(
     extWheelTopGeo
   );
 
+  // Exterior driver, hidden in first-person view.
+  const driver = new THREE.Group();
+  const suit = new THREE.MeshStandardMaterial({color: 0x26354b, roughness: 0.8});
+  const helmet = new THREE.MeshStandardMaterial({color: 0xe8edf4, roughness: 0.3});
+  const visor = new THREE.MeshStandardMaterial({color: 0x101b29, metalness: 0.65, roughness: 0.2});
+  const bodyGeo = new THREE.SphereGeometry(1, 12, 8);
+  const part = (mat: THREE.Material, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+    const mesh = new THREE.Mesh(bodyGeo, mat);
+    mesh.position.set(x,y,z); mesh.scale.set(sx,sy,sz); driver.add(mesh); return mesh;
+  };
+  part(suit, .31,.66,-.19,.19,.24,.13);
+  part(helmet,.31,.94,-.13,.115,.135,.12);
+  part(visor,.31,.96,-.035,.105,.055,.045);
+  for (const side of [-1,1]) {
+    const arm = part(suit,.31+side*.13,.71,.07,.055,.06,.19);
+    arm.rotation.y = -side*.22;
+    part(visor,.31+side*.105,.70,.25,.055,.045,.055);
+  }
+  chassisGroup.add(driver);
+  disposables.push(bodyGeo,suit,helmet,visor);
+
   // 12. Soft Radial Contact Shadow Plane
   const shadowGeo = new THREE.PlaneGeometry(2.7, 5.1);
   shadowGeo.rotateX(-Math.PI / 2);
@@ -2257,6 +2278,7 @@ export function createSupercar(
 
   const setCockpitMode = (enabled: boolean) => {
     exteriorRoofGroup.visible = !enabled;
+    driver.visible = !enabled;
     if (cockpitGroup) {
       cockpitGroup.visible = enabled;
     }
