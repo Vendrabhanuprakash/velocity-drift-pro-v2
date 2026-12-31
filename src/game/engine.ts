@@ -4203,7 +4203,8 @@ export class RacingEngine {
 
     // Subtle overtaking avoidance if another car is close ahead
     let desiredOvertakeOffset = 0;
-    let nearestAheadSq = 14 * 14;
+    let nearestAheadSq = 22 * 22;
+    let followingSpeed = Infinity;
     for (const other of this.racers) {
       if (other === r) continue;
       const dx = other.x - r.x;
@@ -4213,8 +4214,11 @@ export class RacingEngine {
         const fwdDot = dx * Math.sin(r.heading) + dz * Math.cos(r.heading);
         if (fwdDot > 0) {
           const rightDot = dx * Math.cos(r.heading) - dz * Math.sin(r.heading);
+          if (Math.abs(rightDot) > 2.8) continue;
           nearestAheadSq = distSq;
-          desiredOvertakeOffset = rightDot > 0 ? -3.4 : 3.4;
+          desiredOvertakeOffset = rightDot > 0 ? -4.2 : 4.2;
+          const safeGap = 5.5 + r.speed * 0.28;
+          followingSpeed = Math.max(0, other.speed + (fwdDot - safeGap) * 1.6);
         }
       }
     }
@@ -4240,7 +4244,7 @@ export class RacingEngine {
     const progressDiff = r.totalProgress - player.totalProgress;
     const paceMod = THREE.MathUtils.clamp(1.0 - progressDiff * 0.24, 0.88, 1.06);
 
-    let targetSpeed = maxBase * paceMod;
+    let targetSpeed = maxBase * paceMod * 1.08;
     if (upcomingCurv > 0.022) {
       targetSpeed *= 0.44;
     } else if (upcomingCurv > 0.013) {
@@ -4258,8 +4262,9 @@ export class RacingEngine {
       r.nitro = Math.min(100, r.nitro + 6 * dt);
     }
 
+    targetSpeed = Math.min(targetSpeed, followingSpeed);
     if (r.speed < targetSpeed) {
-      r.speed += 27 * r.config.accelMultiplier * this.track.levelConfig.aiPaceMultiplier * dt;
+      r.speed += 29 * r.config.accelMultiplier * this.track.levelConfig.aiPaceMultiplier * dt;
     } else {
       r.speed = THREE.MathUtils.damp(r.speed, targetSpeed, 3.2, dt);
     }
@@ -4548,7 +4553,6 @@ export class RacingEngine {
   }
 
   private resolveCarCollisions(): void {
-    const minDist = 2.45;
     for (let i = 0; i < this.racers.length; i++) {
       const a = this.racers[i];
       if (a.respawnTimer > 0) continue;
@@ -4559,11 +4563,13 @@ export class RacingEngine {
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const dSq = dx * dx + dz * dz;
-        if (dSq > 0.001 && dSq < minDist * minDist) {
-          const d = Math.sqrt(dSq);
+        const d = Math.sqrt(dSq);
+        const nx = d > 0.001 ? dx / d : Math.sin(a.heading);
+        const nz = d > 0.001 ? dz / d : Math.cos(a.heading);
+        const extent = (heading: number) => Math.hypot(2.45 * (nx * Math.sin(heading) + nz * Math.cos(heading)), 1.25 * (nx * Math.cos(heading) - nz * Math.sin(heading)));
+        const minDist = extent(a.heading) + extent(b.heading);
+        if (d < minDist) {
           const overlap = (minDist - d) * 0.5;
-          const nx = dx / d;
-          const nz = dz / d;
 
           a.x -= nx * overlap;
           a.z -= nz * overlap;
