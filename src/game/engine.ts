@@ -557,8 +557,8 @@ export class RacingEngine {
       this.sunDirection.z * 110
     );
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.radius = 3.0;
+    this.sunLight.shadow.mapSize.set(3072, 3072);
+    this.sunLight.shadow.radius = 2.0;
     this.sunLight.shadow.camera.near = 5;
     this.sunLight.shadow.camera.far = 220;
     const d = 32;
@@ -568,7 +568,7 @@ export class RacingEngine {
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.camera.updateProjectionMatrix();
     this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.normalBias = 0.018;
 
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
@@ -1872,7 +1872,7 @@ export class RacingEngine {
     } else if (preset === 'high') {
       this.maxPixelRatio = 1.6;
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.sunLight.shadow.mapSize.set(2048, 2048);
+      this.sunLight.shadow.mapSize.set(3072, 3072);
       if (this.bloomPass) {
         this.bloomPass.enabled = !this.isSoftwareGl;
         this.bloomPass.strength = 0.20;
@@ -1880,7 +1880,7 @@ export class RacingEngine {
     } else {
       this.maxPixelRatio = Math.min(2.0, dpr);
       this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-      this.sunLight.shadow.mapSize.set(2048, 2048);
+      this.sunLight.shadow.mapSize.set(3072, 3072);
       if (this.bloomPass) {
         this.bloomPass.enabled = !this.isSoftwareGl;
         this.bloomPass.strength = 0.24;
