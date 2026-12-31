@@ -506,6 +506,13 @@ export function canShowInterstitialNow(nowMs = Date.now()): boolean {
   return true;
 }
 
+// An iframe fullscreen element can cover the host's advertisement controls.
+// Let the host own fullscreen during ads; never request it back automatically.
+async function leaveGameFullscreenForAd(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fullscreenElement) return;
+  await document.exitFullscreen();
+}
+
 export function requestInterstitialAd(placement = 'race_finished'): boolean {
   // First-run grace period, minimum engagement window, cooldown, and never stack after a rewarded video.
   if (!firstRunCompleted) return false;
@@ -523,8 +530,14 @@ export function requestInterstitialAd(placement = 'race_finished'): boolean {
   lastInterstitialShowMs = now;
   emitTelemetry('ad_requested', { ad_type: 'interstitial', placement });
   try {
-    bridge.advertisement.showInterstitial(placement);
-    emitTelemetry('ad_shown', { ad_type: 'interstitial', placement });
+    void leaveGameFullscreenForAd().then(() => {
+      if (busy(bridge.advertisement.interstitialState) || busy(bridge.advertisement.rewardedState)) return;
+      bridge.advertisement.showInterstitial(placement);
+      emitTelemetry('ad_shown', { ad_type: 'interstitial', placement });
+    }).catch((error: unknown) => {
+      emitTelemetry('ad_failed', { ad_type: 'interstitial', placement });
+      console.error('Unable to prepare or show interstitial.', error);
+    });
     return true;
   } catch (error) {
     emitTelemetry('ad_failed', { ad_type: 'interstitial', placement });
@@ -645,16 +658,17 @@ export function requestRewardedAd(
 
     ads.on(bridge.EVENT_NAME.REWARDED_STATE_CHANGED, onState);
 
-    try {
+    void leaveGameFullscreenForAd().then(() => {
+      if (!rewardedRequestActive) return;
       ads.showRewarded(placement);
       // Bridge can ignore a request when another full-screen ad is already in progress.
       if (rewardedRequestActive && !busy(ads.rewardedState) && ads.rewardedState !== 'rewarded') {
         finish(false, 'failed');
       }
-    } catch (error) {
+    }).catch((error: unknown) => {
       console.error('Unable to show the Playgama rewarded ad.', error);
       finish(false, 'failed');
-    }
+    });
   });
 }
 
