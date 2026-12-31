@@ -1639,7 +1639,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {telemetry.phase === 'menu' && menuTab === 'circuits' && (
         <div className="pointer-events-auto fixed inset-0 z-0 flex menu-shell p-3 sm:p-4 items-center justify-center bg-[#080B10]/55">
-          <div className="game-panel vdp-panel vdp-enter w-full overflow-y-auto overscroll-contain p-4 sm:p-6 max-w-4xl max-h-[calc(100dvh-2rem)]">
+          <div className="game-panel vdp-panel vdp-enter w-full overflow-y-auto overscroll-contain p-4 sm:p-6 max-w-6xl max-h-[calc(100dvh-2rem)]">
             {/* Header: Original Motorsport Wordmark, Credits, Day/Night, Language & Utility */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 mb-3 border-b border-white/10">
               <div className="flex items-center gap-3 flex-wrap">
@@ -1687,6 +1687,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 {utilityButtons}
               </div>
             </div>
+
+            <section className="relative isolate overflow-hidden rounded-xl border border-white/15 mb-4 px-5 py-5 sm:px-8 sm:py-7 bg-gradient-to-br from-[#202c3c] via-[#10151e] to-[#080b10]">
+              <div aria-hidden="true" className="absolute inset-y-0 right-0 w-1/2 opacity-20 pointer-events-none" style={{background:'repeating-linear-gradient(125deg, transparent 0px, transparent 24px, #ffbe0b 25px, transparent 27px)'}} />
+              <div className="relative flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="text-[10px] font-bold tracking-[0.3em] uppercase text-[#FFBE0B]">Velocity / V2</div>
+                  <h2 className="mt-2 text-3xl sm:text-5xl font-black italic uppercase tracking-tight text-white leading-none">Own the road.</h2>
+                  <p className="mt-2 text-xs sm:text-sm text-slate-300">{telemetry.levelName} · {telemetry.levelDifficulty}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={onStartRace} className="vdp-btn-primary px-6 py-3 text-sm">Quick Play</button>
+                  <button type="button" onClick={() => switchMenuTab('garage')} className="vdp-btn-secondary px-4 py-3 text-sm">{t.garageTab}</button>
+                </div>
+              </div>
+            </section>
 
             {/* Primary Navigation Row + Records */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
