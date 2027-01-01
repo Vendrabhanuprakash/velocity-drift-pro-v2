@@ -3,6 +3,7 @@ import { ProceduralTextures } from './textures';
 import { CarCustomization, CarId, RacerConfig } from '../types/racing';
 import { getPaintFinish, getRimFinish, getUnderglowSpec } from './garage';
 import type { SupercarRig } from './supercar';
+import { attachRacingDriver, DRIVER_SEAT_PROFILES } from './racingDriver';
 
 interface LoftStation {
   z: number;
@@ -1116,15 +1117,15 @@ export function createRosterCar(
   });
 
   const canopyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0a111a,
-    metalness: 0.30,
-    roughness: 0.05,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.04,
-    reflectivity: 0.95,
+    color: 0x0d1724,
+    metalness: 0.24,
+    roughness: 0.04,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    reflectivity: 0.96,
     transparent: true,
-    opacity: 0.72,
-    envMapIntensity: 1.4,
+    opacity: 0.40,
+    envMapIntensity: 1.5,
     depthWrite: false,
   });
 
@@ -1180,7 +1181,7 @@ export function createRosterCar(
 
   const chassisGroup = new THREE.Group();
   chassisGroup.name = 'chassisShell';
-  chassisGroup.position.y = d.chassisYOffset;
+  chassisGroup.position.y = d.chassisYOffset + 0.02;
   bodyGroup.add(chassisGroup);
 
   const exteriorRoofGroup = new THREE.Group();
@@ -2127,80 +2128,132 @@ export function createRosterCar(
 
   // 8. Forged Alloy Wheels (STRICTLY direct children of carChassis/bodyGroup for flips!)
   const wheelMeshes: THREE.Group[] = [];
+  const wheelMounts: THREE.Group[] = [];
+  const wheelBaseYs: number[] = [];
   const frontWheelPivots: THREE.Group[] = [];
   const brakeDiscMats: THREE.MeshStandardMaterial[] = [];
 
   const tireProfile = [
-    new THREE.Vector2(0.24, -0.14),
-    new THREE.Vector2(0.355, -0.136),
-    new THREE.Vector2(0.366, -0.105),
-    new THREE.Vector2(0.366, 0.105),
-    new THREE.Vector2(0.355, 0.136),
-    new THREE.Vector2(0.24, 0.14),
+    new THREE.Vector2(0.245, -0.142),
+    new THREE.Vector2(0.320, -0.148),
+    new THREE.Vector2(0.354, -0.132),
+    new THREE.Vector2(0.366, -0.102),
+    new THREE.Vector2(0.366, 0.102),
+    new THREE.Vector2(0.354, 0.132),
+    new THREE.Vector2(0.320, 0.148),
+    new THREE.Vector2(0.245, 0.142),
   ];
-  const tireLatheGeo = new THREE.LatheGeometry(tireProfile, 30);
+  const tireLatheGeo = new THREE.LatheGeometry(tireProfile, 36);
   tireLatheGeo.rotateZ(Math.PI / 2);
 
   const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x16181d,
-    roughness: 0.88,
-    metalness: 0.05,
+    color: 0x1a1d23,
+    map: textures.tireTreadMap,
+    roughness: 0.84,
+    metalness: 0.06,
     envMapIntensity: 0.35,
   });
   const alloyRimMat = new THREE.MeshPhysicalMaterial({
-    color: 0x222428,
-    metalness: 0.88,
-    roughness: 0.26,
-    clearcoat: 0.55,
-    envMapIntensity: 1.35,
+    color: 0x22252b,
+    metalness: 0.90,
+    roughness: 0.22,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 1.55,
   });
   const rimBarrelMat = new THREE.MeshPhysicalMaterial({
-    color: 0x222428,
+    color: 0x1c1f24,
     metalness: 0.88,
-    roughness: 0.30,
-    clearcoat: 0.5,
-    envMapIntensity: 1.25,
+    roughness: 0.28,
+    clearcoat: 0.55,
+    envMapIntensity: 1.35,
     side: THREE.DoubleSide,
   });
+  const machinedLipMat = new THREE.MeshPhysicalMaterial({
+    color: 0xbac4d2,
+    metalness: 0.96,
+    roughness: 0.12,
+    clearcoat: 0.8,
+    envMapIntensity: 1.65,
+  });
 
-  const barrelGeo = new THREE.CylinderGeometry(0.265, 0.265, 0.24, 26, 1, true);
+  const barrelGeo = new THREE.CylinderGeometry(0.264, 0.264, 0.248, 32, 1, true);
   barrelGeo.rotateZ(Math.PI / 2);
-  const rimLipGeo = new THREE.TorusGeometry(0.262, 0.015, 10, 30);
+  const rimLipGeo = new THREE.TorusGeometry(0.262, 0.015, 12, 36);
   rimLipGeo.rotateY(Math.PI / 2);
-  const hubCapGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.06, 16);
+  const machinedRingGeo = new THREE.TorusGeometry(0.264, 0.0055, 8, 36);
+  machinedRingGeo.rotateY(Math.PI / 2);
+  const hubCapGeo = new THREE.CylinderGeometry(0.056, 0.062, 0.062, 20);
   hubCapGeo.rotateZ(Math.PI / 2);
-  const spokeGeo = new THREE.CylinderGeometry(0.012, 0.015, 0.23, 8);
-  const discGeo = new THREE.CylinderGeometry(0.198, 0.198, 0.038, 24);
+  const lugGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.03, 6);
+  lugGeo.rotateZ(Math.PI / 2);
+
+  // Tapered beveled forged blade spoke for authentic concave sports wheel look
+  const spokeShape = new THREE.Shape();
+  spokeShape.moveTo(-0.018, 0.044);
+  spokeShape.lineTo(0.018, 0.044);
+  spokeShape.lineTo(0.009, 0.258);
+  spokeShape.lineTo(-0.009, 0.258);
+  spokeShape.closePath();
+  const spokeGeo = new THREE.ExtrudeGeometry(spokeShape, {
+    depth: 0.022,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+  });
+  spokeGeo.translate(0, 0, -0.011);
+  spokeGeo.rotateY(Math.PI / 2);
+
+  const discGeo = new THREE.CylinderGeometry(0.205, 0.205, 0.034, 32);
   discGeo.rotateZ(Math.PI / 2);
 
   const calShape = new THREE.Shape();
-  calShape.absarc(0, 0, 0.185, -0.45, 0.45, false);
-  calShape.absarc(0, 0, 0.135, 0.45, -0.45, true);
+  calShape.absarc(0, 0, 0.198, -0.52, 0.52, false);
+  calShape.absarc(0, 0, 0.132, 0.52, -0.52, true);
   const caliperGeo = new THREE.ExtrudeGeometry(calShape, {
-    depth: 0.064,
-    curveSegments: 20,
+    depth: 0.072,
+    curveSegments: 24,
     bevelEnabled: true,
-    bevelThickness: 0.01,
-    bevelSize: 0.008,
+    bevelThickness: 0.011,
+    bevelSize: 0.009,
     bevelSegments: 2,
   });
-  caliperGeo.translate(0, 0, -0.032);
+  caliperGeo.translate(0, 0, -0.036);
   caliperGeo.rotateY(Math.PI / 2);
   const caliperMat = new THREE.MeshPhysicalMaterial({
-    color: 0xcc1111,
-    metalness: 0.55,
-    roughness: 0.24,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.08,
+    color: 0xd91c1c,
+    metalness: 0.52,
+    roughness: 0.20,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
   });
 
-  disposables.push(tireLatheGeo, tireMat, alloyRimMat, rimBarrelMat, barrelGeo, rimLipGeo, hubCapGeo, spokeGeo, discGeo, caliperGeo, caliperMat);
+  disposables.push(
+    tireLatheGeo,
+    tireMat,
+    alloyRimMat,
+    rimBarrelMat,
+    machinedLipMat,
+    barrelGeo,
+    rimLipGeo,
+    machinedRingGeo,
+    hubCapGeo,
+    lugGeo,
+    spokeGeo,
+    discGeo,
+    caliperGeo,
+    caliperMat
+  );
 
+  // Exact road-flush tire placement: bottom of outer tread (0.366 * scale) rests on road asphalt (+0.022)
+  const TIRE_BASE_RADIUS = 0.366;
+  const ROAD_SURFACE_OFFSET = 0.022;
   const wheelCoords: Array<{ name: 'FL' | 'FR' | 'RL' | 'RR'; x: number; y: number; z: number; scale: number; widthScale: number; isFront: boolean }> = [
-    { name: 'FL', x:  d.wheelTrackFront, y: 0.36, z: d.wheelZFront, scale: d.wheelScaleFront, widthScale: d.wheelWidthFront, isFront: true },
-    { name: 'FR', x: -d.wheelTrackFront, y: 0.36, z: d.wheelZFront, scale: d.wheelScaleFront, widthScale: d.wheelWidthFront, isFront: true },
-    { name: 'RL', x:  d.wheelTrackRear, y: 0.37, z: d.wheelZRear, scale: d.wheelScaleRear, widthScale: d.wheelWidthRear, isFront: false },
-    { name: 'RR', x: -d.wheelTrackRear, y: 0.37, z: d.wheelZRear, scale: d.wheelScaleRear, widthScale: d.wheelWidthRear, isFront: false },
+    { name: 'FL', x:  d.wheelTrackFront, y: TIRE_BASE_RADIUS * d.wheelScaleFront + ROAD_SURFACE_OFFSET, z: d.wheelZFront, scale: d.wheelScaleFront, widthScale: d.wheelWidthFront, isFront: true },
+    { name: 'FR', x: -d.wheelTrackFront, y: TIRE_BASE_RADIUS * d.wheelScaleFront + ROAD_SURFACE_OFFSET, z: d.wheelZFront, scale: d.wheelScaleFront, widthScale: d.wheelWidthFront, isFront: true },
+    { name: 'RL', x:  d.wheelTrackRear, y: TIRE_BASE_RADIUS * d.wheelScaleRear + ROAD_SURFACE_OFFSET, z: d.wheelZRear, scale: d.wheelScaleRear, widthScale: d.wheelWidthRear, isFront: false },
+    { name: 'RR', x: -d.wheelTrackRear, y: TIRE_BASE_RADIUS * d.wheelScaleRear + ROAD_SURFACE_OFFSET, z: d.wheelZRear, scale: d.wheelScaleRear, widthScale: d.wheelWidthRear, isFront: false },
   ];
 
   for (const wc of wheelCoords) {
@@ -2208,6 +2261,8 @@ export function createRosterCar(
     mount.name = wc.name;
     mount.position.set(wc.x, wc.y, wc.z);
     mount.rotation.order = 'YXZ';
+    wheelMounts.push(mount);
+    wheelBaseYs.push(wc.y);
     const outSign = Math.sign(wc.x);
 
     const steerPivot = new THREE.Group();
@@ -2224,36 +2279,47 @@ export function createRosterCar(
     tire.castShadow = true;
     const barrel = new THREE.Mesh(barrelGeo, rimBarrelMat);
     const outerLip = new THREE.Mesh(rimLipGeo, alloyRimMat);
-    outerLip.position.x = outSign * 0.115;
+    outerLip.position.x = outSign * 0.118;
+    const outerMachined = new THREE.Mesh(machinedRingGeo, machinedLipMat);
+    outerMachined.position.x = outSign * 0.129;
     const innerLip = new THREE.Mesh(rimLipGeo, alloyRimMat);
-    innerLip.position.x = -outSign * 0.115;
+    innerLip.position.x = -outSign * 0.118;
     const hubCap = new THREE.Mesh(hubCapGeo, glossBlackMat);
-    hubCap.position.x = outSign * 0.105;
+    hubCap.position.x = outSign * 0.088;
 
     for (let s = 0; s < d.spokeCount; s++) {
       const angle = (s * Math.PI * 2) / d.spokeCount;
       const spoke = new THREE.Mesh(spokeGeo, alloyRimMat);
-      spoke.position.set(outSign * 0.105, Math.cos(angle) * 0.145, Math.sin(angle) * 0.145);
+      spoke.position.x = outSign * 0.098;
       spoke.rotation.x = angle;
+      spoke.rotation.z = outSign * -0.14;
       wheel.add(spoke);
     }
 
+    for (let l = 0; l < 5; l++) {
+      const la = (l * Math.PI * 2) / 5;
+      const lug = new THREE.Mesh(lugGeo, machinedLipMat);
+      lug.position.set(outSign * 0.106, Math.cos(la) * 0.036, Math.sin(la) * 0.036);
+      wheel.add(lug);
+    }
+
     const discMat = new THREE.MeshStandardMaterial({
-      color: 0x76808e,
+      color: 0xbac4d0,
+      map: textures.brakeRotorMap,
       emissive: 0xff4500,
       emissiveIntensity: 0,
-      metalness: 0.92,
+      metalness: 0.90,
       roughness: 0.28,
     });
     brakeDiscMats.push(discMat);
     disposables.push(discMat);
 
     const disc = new THREE.Mesh(discGeo, discMat);
-    disc.position.x = outSign * 0.03;
-    wheel.add(tire, barrel, outerLip, innerLip, hubCap, disc);
+    disc.position.x = outSign * 0.025;
+    wheel.add(tire, barrel, outerLip, outerMachined, innerLip, hubCap, disc);
 
     const caliper = new THREE.Mesh(caliperGeo, caliperMat);
-    caliper.position.x = outSign * 0.04;
+    caliper.position.x = outSign * 0.036;
     if (wc.isFront) caliper.rotation.x = Math.PI;
     steerPivot.add(wheel, caliper);
     mount.add(steerPivot);
@@ -2294,17 +2360,48 @@ export function createRosterCar(
   dashBox.position.set(0, 0.72, d.cockpitDashZ);
   chassisGroup.add(interiorTub, dashBox);
 
-  const extWheelRimGeo = new THREE.TorusGeometry(0.115, 0.016, 10, 22);
+  // Exterior-visible sport steering wheel synced with driver's gloved hands
+  const driverProfile = DRIVER_SEAT_PROFILES[carId];
+  const extWheelPivot = new THREE.Group();
+  extWheelPivot.position.set(driverProfile.wheelPos[0], driverProfile.wheelPos[1], driverProfile.wheelPos[2]);
+  extWheelPivot.rotation.x = driverProfile.wheelTiltX;
+  const exteriorWheel = new THREE.Group();
+  const extWheelRimGeo = new THREE.TorusGeometry(driverProfile.wheelRadius, 0.016, 10, 22);
   const extWheelRim = new THREE.Mesh(extWheelRimGeo, carbonMat);
-  extWheelRim.position.set(0.32, 0.78, d.cockpitDashZ - 0.22);
-  extWheelRim.rotation.x = 0.26;
-  const extWheelTopGeo = new THREE.BoxGeometry(0.022, 0.028, 0.024);
+  const extWheelTopGeo = new THREE.BoxGeometry(0.022, 0.026, 0.024);
   const extWheelTop = new THREE.Mesh(extWheelTopGeo, steeringMarkerMat);
-  extWheelTop.position.set(0.32, 0.89, d.cockpitDashZ - 0.19);
-  extWheelTop.rotation.x = 0.26;
-  exteriorRoofGroup.add(extWheelRim, extWheelTop);
+  extWheelTop.position.set(0, driverProfile.wheelRadius, 0);
+  const extWheelHubGeo = new THREE.CylinderGeometry(0.030, 0.030, 0.024, 14);
+  extWheelHubGeo.rotateX(Math.PI / 2);
+  const extWheelHub = new THREE.Mesh(extWheelHubGeo, titaniumMat);
+  const extWheelSpokeHGeo = new THREE.BoxGeometry(driverProfile.wheelRadius * 1.85, 0.018, 0.012);
+  const extWheelSpokeH = new THREE.Mesh(extWheelSpokeHGeo, matteInteriorMat);
+  const extWheelSpokeVGeo = new THREE.BoxGeometry(0.022, driverProfile.wheelRadius * 0.9, 0.012);
+  const extWheelSpokeV = new THREE.Mesh(extWheelSpokeVGeo, matteInteriorMat);
+  extWheelSpokeV.position.set(0, -driverProfile.wheelRadius * 0.45, 0);
+  const extColumnGeo = new THREE.CylinderGeometry(0.022, 0.026, 0.28, 10);
+  extColumnGeo.rotateX(Math.PI / 2);
+  const extColumn = new THREE.Mesh(extColumnGeo, matteInteriorMat);
+  extColumn.position.set(0, 0, 0.15);
+  exteriorWheel.add(extWheelRim, extWheelTop, extWheelHub, extWheelSpokeH, extWheelSpokeV);
+  extWheelPivot.add(exteriorWheel, extColumn);
+  exteriorRoofGroup.add(extWheelPivot);
 
-  disposables.push(interiorTubGeo, seatGeo, cushionGeo, dashBoxGeo, extWheelRimGeo, extWheelTopGeo);
+  // Realistic rigged CC0 3D racing driver seated in bucket seat & gripping steering wheel
+  const driver = attachRacingDriver(chassisGroup, carId);
+
+  disposables.push(
+    interiorTubGeo,
+    seatGeo,
+    cushionGeo,
+    dashBoxGeo,
+    extWheelRimGeo,
+    extWheelTopGeo,
+    extWheelHubGeo,
+    extWheelSpokeHGeo,
+    extWheelSpokeVGeo,
+    extColumnGeo
+  );
 
   // 10. Soft Radial Contact Shadow Plane
   const shadowGeo = new THREE.PlaneGeometry(2.75, 5.2);
@@ -2316,7 +2413,7 @@ export function createRosterCar(
     depthWrite: false,
   });
   const shadowPlane = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowPlane.position.y = 0.036;
+  shadowPlane.position.y = 0.028;
   root.add(shadowPlane);
   disposables.push(shadowGeo, shadowMat);
 
@@ -2354,7 +2451,7 @@ export function createRosterCar(
     toneMapped: true,
   });
   const underglowMesh = new THREE.Mesh(underglowGeo, underglowMat);
-  underglowMesh.position.y = 0.044;
+  underglowMesh.position.y = 0.032;
   underglowMesh.renderOrder = 2;
   underglowMesh.visible = false;
   root.add(underglowMesh);
@@ -2526,6 +2623,7 @@ export function createRosterCar(
 
   const setCockpitMode = (enabled: boolean) => {
     exteriorRoofGroup.visible = !enabled;
+    driver.setVisible(!enabled);
     if (cockpitGroup) cockpitGroup.visible = enabled;
   };
 
@@ -2625,6 +2723,8 @@ export function createRosterCar(
     root,
     bodyGroup,
     wheelMeshes,
+    wheelMounts,
+    wheelBaseYs,
     frontWheelPivots,
     brakeDiscMats,
     taillightMat,
@@ -2637,6 +2737,8 @@ export function createRosterCar(
     hasUnderglow: () => underglowActive,
     cockpitGroup,
     steeringWheel,
+    exteriorWheel,
+    driver,
     dashCanvas,
     dashCtx,
     dashTexture,
@@ -2647,6 +2749,7 @@ export function createRosterCar(
     updateShowcasePop,
     updateCockpitDash,
     dispose: () => {
+      driver.dispose();
       for (const item of disposables) item.dispose();
     },
   };

@@ -22,6 +22,8 @@ export interface ProceduralTextures {
   steelGrateMap: THREE.CanvasTexture;
   launchChevronMap: THREE.CanvasTexture;
   foundryAsphaltRoughnessMap: THREE.CanvasTexture;
+  brakeRotorMap: THREE.CanvasTexture;
+  tireTreadMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -686,6 +688,85 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   wrCtx.putImageData(wrImg, 0, 0);
   const foundryAsphaltRoughnessMap = configureTexture(new THREE.CanvasTexture(wrCanvas), anisotropy, false, 6, 6);
 
+  // 15. Procedural Cross-Drilled Brushed Steel Brake Rotor Texture (radial anisotropy + cooling slots)
+  const R = 256;
+  const rotCanvas = document.createElement('canvas');
+  rotCanvas.width = R;
+  rotCanvas.height = R;
+  const rtCtx = rotCanvas.getContext('2d')!;
+  const rc = R / 2;
+  rtCtx.fillStyle = '#5c6674';
+  rtCtx.fillRect(0, 0, R, R);
+  // Concentric brushed steel rotor face rings
+  for (let rad = 32; rad < rc; rad += 1.5) {
+    const shade = 112 + Math.round(Math.sin(rad * 1.1) * 14 + (hash2(Math.round(rad), 9, 271) - 0.5) * 18);
+    rtCtx.strokeStyle = `rgb(${shade}, ${shade + 4}, ${shade + 10})`;
+    rtCtx.lineWidth = 1.6;
+    rtCtx.beginPath();
+    rtCtx.arc(rc, rc, rad, 0, Math.PI * 2);
+    rtCtx.stroke();
+  }
+  // Dark center hat
+  const hatGrad = rtCtx.createRadialGradient(rc, rc, 8, rc, rc, 58);
+  hatGrad.addColorStop(0, '#1e2229');
+  hatGrad.addColorStop(0.82, '#2a303a');
+  hatGrad.addColorStop(1, '#485261');
+  rtCtx.fillStyle = hatGrad;
+  rtCtx.beginPath();
+  rtCtx.arc(rc, rc, 58, 0, Math.PI * 2);
+  rtCtx.fill();
+  // Cross-drilled ventilation holes along 12 curved vanes
+  rtCtx.fillStyle = '#0f1318';
+  for (let a = 0; a < 12; a++) {
+    const baseAngle = (a * Math.PI * 2) / 12;
+    for (let h = 0; h < 4; h++) {
+      const dist = 68 + h * 13.5;
+      const ang = baseAngle + h * 0.085;
+      const hx = rc + Math.cos(ang) * dist;
+      const hy = rc + Math.sin(ang) * dist;
+      rtCtx.beginPath();
+      rtCtx.arc(hx, hy, 2.7, 0, Math.PI * 2);
+      rtCtx.fill();
+    }
+  }
+  const brakeRotorMap = configureTexture(new THREE.CanvasTexture(rotCanvas), anisotropy, true, 1, 1);
+  brakeRotorMap.wrapS = THREE.ClampToEdgeWrapping;
+  brakeRotorMap.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 16. Subtle Performance Tire Tread & Sidewall Texture
+  const TR = 256;
+  const tireCanvas = document.createElement('canvas');
+  tireCanvas.width = TR;
+  tireCanvas.height = TR;
+  const trCtx = tireCanvas.getContext('2d')!;
+  trCtx.fillStyle = '#181b21';
+  trCtx.fillRect(0, 0, TR, TR);
+  // Subtle micro-rubber grain
+  for (let i = 0; i < 4200; i++) {
+    const px = hash2(i, 3, 911) * TR;
+    const py = hash2(i, 17, 353) * TR;
+    const v = 18 + Math.round(hash2(i, 29, 719) * 18);
+    trCtx.fillStyle = `rgb(${v},${v + 1},${v + 3})`;
+    trCtx.fillRect(px, py, 2, 2);
+  }
+  // Circumferential rain grooves across center tread band
+  trCtx.fillStyle = '#0a0c10';
+  for (const gx of [78, 108, 148, 178]) {
+    trCtx.fillRect(gx, 0, 8, TR);
+  }
+  // Diagonal shoulder sipes
+  trCtx.strokeStyle = '#0c0e12';
+  trCtx.lineWidth = 4;
+  for (let y = -TR; y < TR * 2; y += 22) {
+    trCtx.beginPath();
+    trCtx.moveTo(0, y);
+    trCtx.lineTo(74, y + 18);
+    trCtx.moveTo(TR, y);
+    trCtx.lineTo(TR - 74, y + 18);
+    trCtx.stroke();
+  }
+  const tireTreadMap = configureTexture(new THREE.CanvasTexture(tireCanvas), anisotropy, true, 1, 6);
+
   return {
     asphaltMap,
     asphaltNormalMap,
@@ -708,6 +789,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     steelGrateMap,
     launchChevronMap,
     foundryAsphaltRoughnessMap,
+    brakeRotorMap,
+    tireTreadMap,
     dispose: () => {
       asphaltMap.dispose();
       asphaltNormalMap.dispose();
@@ -730,6 +813,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       steelGrateMap.dispose();
       launchChevronMap.dispose();
       foundryAsphaltRoughnessMap.dispose();
+      brakeRotorMap.dispose();
+      tireTreadMap.dispose();
     },
   };
 }

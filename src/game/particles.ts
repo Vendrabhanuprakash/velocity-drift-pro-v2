@@ -20,8 +20,31 @@ interface ParticleSlot {
 }
 
 const MAX_PUFFS = 320;
-const MAX_SPARKS = 140;
+const MAX_SPARKS = 200;
 const MAX_SKIDMARKS = 900;
+const MAX_CONFETTI = 260;
+
+interface ConfettiSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  vrx: number;
+  vry: number;
+  vrz: number;
+  phase: number;
+  age: number;
+  maxAge: number;
+  scale: number;
+}
+
+const CONFETTI_COLORS = [0xffbe0b, 0x00b8d9, 0xf0f2f5, 0xef4444, 0x22c55e, 0xffd147];
 
 export class EffectsSystem {
   public readonly group = new THREE.Group();
@@ -40,6 +63,11 @@ export class EffectsSystem {
 
   private skidMesh: THREE.InstancedMesh;
   private skidCursor = 0;
+
+  private confettiMesh: THREE.InstancedMesh;
+  private confettiSlots: ConfettiSlot[] = [];
+  private confettiCursor = 0;
+  private confettiDirty = false;
 
   private readonly dummy = new THREE.Object3D();
   private readonly colorTmp = new THREE.Color();
@@ -167,7 +195,45 @@ export class EffectsSystem {
     this.skidMesh.computeBoundingSphere();
     this.group.add(this.skidMesh);
 
-    this.disposables.push(puffGeo, puffMat, sparkGeo, sparkMat, skidGeo, skidMat);
+    // 4. Pooled Metallic Confetti Ribbons for Finish Celebration
+    const confettiGeo = new THREE.PlaneGeometry(0.18, 0.34);
+    const confettiMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+    });
+    this.confettiMesh = new THREE.InstancedMesh(confettiGeo, confettiMat, MAX_CONFETTI);
+    this.confettiMesh.frustumCulled = false;
+    this.confettiMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_CONFETTI; i++) {
+      this.confettiSlots.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        vrx: 0,
+        vry: 0,
+        vrz: 0,
+        phase: 0,
+        age: 0,
+        maxAge: 3,
+        scale: 1,
+      });
+      this.confettiMesh.setMatrixAt(i, zeroMat);
+      this.confettiMesh.setColorAt(i, new THREE.Color(CONFETTI_COLORS[i % CONFETTI_COLORS.length]));
+    }
+    this.confettiMesh.computeBoundingSphere();
+    this.group.add(this.confettiMesh);
+
+    this.disposables.push(puffGeo, puffMat, sparkGeo, sparkMat, skidGeo, skidMat, confettiGeo, confettiMat);
   }
 
   private allocPuff(
@@ -357,6 +423,101 @@ export class EffectsSystem {
     this.skidMesh.instanceMatrix.needsUpdate = true;
   }
 
+  public spawnCelebrationConfetti(
+    x: number,
+    y: number,
+    z: number,
+    count = 56,
+    goldHeavy = false
+  ): void {
+    const clamped = Math.min(count, MAX_CONFETTI);
+    for (let i = 0; i < clamped; i++) {
+      const slot = this.confettiSlots[this.confettiCursor];
+      this.confettiCursor = (this.confettiCursor + 1) % MAX_CONFETTI;
+      const angle = Math.random() * Math.PI * 2;
+      const spread = 1.6 + Math.random() * 5.8;
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 2.2;
+      slot.y = y + 0.6 + Math.random() * 0.8;
+      slot.z = z + (Math.random() - 0.5) * 2.2;
+      slot.vx = Math.cos(angle) * spread;
+      slot.vy = 6.2 + Math.random() * 6.8;
+      slot.vz = Math.sin(angle) * spread;
+      slot.rx = Math.random() * Math.PI * 2;
+      slot.ry = Math.random() * Math.PI * 2;
+      slot.rz = Math.random() * Math.PI * 2;
+      slot.vrx = (Math.random() - 0.5) * 14;
+      slot.vry = (Math.random() - 0.5) * 12;
+      slot.vrz = (Math.random() - 0.5) * 14;
+      slot.phase = Math.random() * Math.PI * 2;
+      slot.age = 0;
+      slot.maxAge = 3.2 + Math.random() * 1.8;
+      slot.scale = 0.75 + Math.random() * 0.75;
+
+      const colorHex =
+        goldHeavy && Math.random() < 0.55
+          ? Math.random() < 0.5
+            ? 0xffbe0b
+            : 0xffd147
+          : CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)];
+      this.colorTmp.setHex(colorHex);
+      this.confettiMesh.setColorAt(
+        (this.confettiCursor + MAX_CONFETTI - 1) % MAX_CONFETTI,
+        this.colorTmp
+      );
+    }
+    if (this.confettiMesh.instanceColor) this.confettiMesh.instanceColor.needsUpdate = true;
+    this.confettiDirty = true;
+  }
+
+  public spawnFireworkBurst(x: number, y: number, z: number, colorHex = 0xffbe0b, count = 26): void {
+    // Crisp glowing spark burst rising in a sphere + subtle flash puff
+    this.allocPuff(
+      'nitro',
+      x,
+      y,
+      z,
+      0,
+      0.5,
+      0,
+      0.42,
+      1.1,
+      4.2,
+      colorHex,
+      0.72
+    );
+    for (let i = 0; i < count; i++) {
+      const slot = this.sparkSlots[this.sparkCursor];
+      this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      const spd = 7 + Math.random() * 11;
+      slot.active = true;
+      slot.kind = 'spark';
+      slot.x = x;
+      slot.y = y;
+      slot.z = z;
+      slot.vx = Math.sin(phi) * Math.cos(theta) * spd;
+      slot.vy = Math.cos(phi) * spd + 2.0;
+      slot.vz = Math.sin(phi) * Math.sin(theta) * spd;
+      slot.age = 0;
+      slot.maxAge = 0.52 + Math.random() * 0.36;
+      slot.sizeStart = 1.25 + Math.random() * 0.65;
+      slot.sizeEnd = 0.14;
+    }
+  }
+
+  public clearCelebration(): void {
+    const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < MAX_CONFETTI; i++) {
+      this.confettiSlots[i].active = false;
+      this.confettiMesh.setMatrixAt(i, zeroMat);
+    }
+    this.confettiMesh.instanceMatrix.needsUpdate = true;
+    this.confettiDirty = false;
+    this.confettiCursor = 0;
+  }
+
   public clearSkidMarks(): void {
     const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
     for (let i = 0; i < MAX_SKIDMARKS; i++) {
@@ -438,6 +599,48 @@ export class EffectsSystem {
     if (sparkDirty) {
       this.sparkMesh.instanceMatrix.needsUpdate = true;
       if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
+    }
+
+    let cDirty = this.confettiDirty;
+    for (let i = 0; i < MAX_CONFETTI; i++) {
+      const c = this.confettiSlots[i];
+      if (!c.active) continue;
+      c.age += dt;
+      if (c.age >= c.maxAge) {
+        c.active = false;
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.confettiMesh.setMatrixAt(i, this.dummy.matrix);
+        cDirty = true;
+        continue;
+      }
+      const p = c.age / c.maxAge;
+      // Realistic air drag, gravity & lateral flutter
+      const drag = Math.exp(-1.9 * dt);
+      c.vx *= drag;
+      c.vz *= drag;
+      c.vy -= 9.5 * dt;
+      if (c.vy < -2.6) c.vy = -2.6;
+      const sway = Math.sin(c.age * 7.5 + c.phase) * 1.4;
+      c.x += (c.vx + sway * 0.45) * dt;
+      c.y += c.vy * dt;
+      c.z += (c.vz + Math.cos(c.age * 6.2 + c.phase) * 0.45) * dt;
+      c.rx += c.vrx * dt;
+      c.ry += c.vry * dt;
+      c.rz += c.vrz * dt;
+
+      const fade = p > 0.75 ? Math.max(0, 1 - (p - 0.75) / 0.25) : 1;
+      const sz = c.scale * fade;
+      this.dummy.position.set(c.x, c.y, c.z);
+      this.dummy.rotation.set(c.rx, c.ry, c.rz);
+      this.dummy.scale.set(sz, sz, sz);
+      this.dummy.updateMatrix();
+      this.confettiMesh.setMatrixAt(i, this.dummy.matrix);
+      cDirty = true;
+    }
+    if (cDirty) {
+      this.confettiMesh.instanceMatrix.needsUpdate = true;
+      this.confettiDirty = false;
     }
   }
 

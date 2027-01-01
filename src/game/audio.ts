@@ -133,6 +133,123 @@ export class RacingAudioEngine {
     this.play('beep', 0.22, 0.72);
   }
 
+  public playFinishFanfare(tier: 'victory' | 'podium' | 'finish' = 'victory'): void {
+    if (!this.context || !this.master || this.muted || this.suspended) return;
+    if (this.context.state !== 'running') return;
+    const ctx = this.context;
+    const out = this.master;
+    const now = ctx.currentTime;
+
+    // 1. Checkered-flag impact punch
+    const kick = ctx.createOscillator();
+    const kickGain = ctx.createGain();
+    kick.type = 'sine';
+    kick.frequency.setValueAtTime(160, now);
+    kick.frequency.exponentialRampToValueAtTime(48, now + 0.24);
+    kickGain.gain.setValueAtTime(0.001, now);
+    kickGain.gain.linearRampToValueAtTime(tier === 'victory' ? 0.34 : 0.24, now + 0.012);
+    kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    kick.connect(kickGain).connect(out);
+    kick.start(now);
+    kick.stop(now + 0.34);
+    kick.onended = () => {
+      kick.disconnect();
+      kickGain.disconnect();
+    };
+
+    // 2. Celebratory rising brassy arpeggio chord
+    const notes =
+      tier === 'victory'
+        ? [523.25, 659.25, 783.99, 1046.5] // C5 E5 G5 C6
+        : tier === 'podium'
+          ? [440.0, 554.37, 659.25, 880.0] // A4 C#5 E5 A5
+          : [392.0, 493.88, 587.33]; // G4 B4 D5
+
+    notes.forEach((freq, i) => {
+      const t0 = now + i * 0.085;
+      const isTop = i === notes.length - 1;
+      const dur = isTop ? 0.95 : 0.42;
+
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = isTop ? 'triangle' : 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t0);
+      if (isTop) {
+        osc.frequency.setValueAtTime(freq, t0 + 0.14);
+        osc.frequency.linearRampToValueAtTime(freq * 1.006, t0 + dur);
+      }
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(isTop ? 3600 : 2200, t0);
+      filter.frequency.exponentialRampToValueAtTime(950, t0 + dur);
+
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(isTop ? 0.18 : 0.12, t0 + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+
+      osc.connect(filter).connect(gain).connect(out);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.03);
+      osc.onended = () => {
+        osc.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      };
+    });
+
+    // 3. Soft shimmering cheer / confetti pop noise burst for victory & podium
+    if (tier !== 'finish') {
+      const bufLen = Math.floor(ctx.sampleRate * 1.35);
+      const noiseBuf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufLen; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.7;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1150, now);
+      bp.frequency.linearRampToValueAtTime(1650, now + 0.45);
+      bp.Q.value = 0.85;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now + 0.04);
+      nGain.gain.linearRampToValueAtTime(tier === 'victory' ? 0.11 : 0.06, now + 0.22);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 1.32);
+
+      noise.connect(bp).connect(nGain).connect(out);
+      noise.start(now + 0.04);
+      noise.stop(now + 1.35);
+      noise.onended = () => {
+        noise.disconnect();
+        bp.disconnect();
+        nGain.disconnect();
+      };
+    }
+
+    // 4. Sparkle finish chime for victory
+    if (tier === 'victory') {
+      [1567.98, 2093.0].forEach((freq, idx) => {
+        const t0 = now + 0.36 + idx * 0.09;
+        const chime = ctx.createOscillator();
+        const cg = ctx.createGain();
+        chime.type = 'sine';
+        chime.frequency.setValueAtTime(freq, t0);
+        cg.gain.setValueAtTime(0.001, t0);
+        cg.gain.linearRampToValueAtTime(0.09, t0 + 0.01);
+        cg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.55);
+        chime.connect(cg).connect(out);
+        chime.start(t0);
+        chime.stop(t0 + 0.58);
+        chime.onended = () => {
+          chime.disconnect();
+          cg.disconnect();
+        };
+      });
+    }
+  }
+
   public playBoltOnClick(): void {
     if (!this.context || !this.master || this.muted || this.suspended) return;
     if (this.context.state !== 'running') return;

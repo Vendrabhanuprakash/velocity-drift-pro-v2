@@ -183,13 +183,13 @@ export const PAINT_FINISHES: PaintFinishSpec[] = [
   {
     id: 'midnight_blue',
     name: 'Midnight Blue',
-    hex: '#162642',
-    swatchHex: '#1f3b6b',
-    metalness: 0.92,
+    hex: '#102b5c',
+    swatchHex: '#1d4ed8',
+    metalness: 0.88,
     roughness: 0.14,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
-    envMapIntensity: 1.6,
+    clearcoatRoughness: 0.03,
+    envMapIntensity: 1.9,
     cost: 0,
   },
   {

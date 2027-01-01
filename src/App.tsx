@@ -39,6 +39,8 @@ import {
   pickBetterMedal,
 } from './game/missions';
 import { emitTelemetry, emitTelemetryOnce, setTelemetryContext } from './game/telemetry';
+import { preloadRacingDriver } from './game/racingDriver';
+import loadingSunsetBg from './assets/images/loading_sunset_city_1798818511819.jpg';
 import {
   CarId,
   ControlLayout,
@@ -147,6 +149,10 @@ export default function App() {
   const [saveLoaded, setSaveLoaded] = useState(false);
   const saveLoadedRef = useRef(false);
   const [firstFrameReady, setFirstFrameReady] = useState(false);
+  const [engineReady, setEngineReady] = useState(false);
+  const [driverReady, setDriverReady] = useState(false);
+  const [initialLoadComplete, setInitialLoadComplete] = useState(false);
+  const [loadingExiting, setLoadingExiting] = useState(false);
   const touchControlsEnabled = isTouchDevice();
   const rewardedAdsSupported = bridge.advertisement.isRewardedSupported;
 
@@ -869,7 +875,13 @@ export default function App() {
     });
 
     engineRef.current = engine;
+    setEngineReady(true);
     setTrackOutline(engine.getTrackOutline());
+    void preloadRacingDriver()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setDriverReady(true);
+      });
     void checkAdBlockStatus();
 
     void loadSaveData().then((loaded) => {
@@ -978,6 +990,25 @@ export default function App() {
       notifyGameReady();
     }
   }, [firstFrameReady, saveLoaded, telemetry.phase]);
+
+  // Smooth one-shot exit transition from initial cinematic loading screen.
+  // Never triggers again when returning home from a race or mode.
+  const allInitialMilestonesReady = saveLoaded && engineReady && driverReady && firstFrameReady;
+  useEffect(() => {
+    if (!allInitialMilestonesReady || initialLoadComplete) return;
+    setLoadingExiting(true);
+    const timer = window.setTimeout(() => {
+      setInitialLoadComplete(true);
+    }, 440);
+    return () => window.clearTimeout(timer);
+  }, [allInitialMilestonesReady, initialLoadComplete]);
+
+  // Safety ceiling so a slow driver GLB fetch never traps the player on loading screen
+  useEffect(() => {
+    if (driverReady) return;
+    const fallback = window.setTimeout(() => setDriverReady(true), 4500);
+    return () => window.clearTimeout(fallback);
+  }, [driverReady]);
 
   useEffect(() => {
     const previousPhase = previousPhaseRef.current;
@@ -1340,7 +1371,7 @@ export default function App() {
         </div>
       )}
 
-      {saveLoaded && firstFrameReady ? (
+      {saveLoaded && firstFrameReady && (
         <HudOverlay
           telemetry={telemetry}
           inputState={inputState}
@@ -1372,6 +1403,7 @@ export default function App() {
           onGarageFocus={handleGarageFocus}
           onTrialGarageItem={handleTrialGarageItem}
           onGarageToggle={handleGarageToggle}
+          onShowroomMode={(mode) => engineRef.current?.setShowroomMode(mode)}
           onFinishArena={handleFinishArena}
           onStartRace={handleStartRace}
           onNextLevel={handleNextLevel}
@@ -1421,20 +1453,82 @@ export default function App() {
           onWatchRewardedAd={handleWatchRewardedAd}
           onInputChange={applyInput}
         />
-      ) : (
-        <div className="fixed inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-[#080B10] text-[#F0F2F5]">
-          <h1 className="vdp-wordmark text-3xl sm:text-4xl">
-            <span className="vdp-wordmark-mark" aria-hidden="true" />
-            <span>Velocity Drift Pro</span>
-          </h1>
-          <div className="w-40 h-[3px] bg-white/10 overflow-hidden">
-            <div className="h-full w-1/2 bg-[#FFBE0B]" />
-          </div>
-          <p className="text-xs font-display uppercase tracking-widest text-[#A2ACBA]">
-            Preparing circuits
-          </p>
-        </div>
       )}
+
+      {!initialLoadComplete && (() => {
+        const realProgress =
+          (saveLoaded ? 28 : 10) +
+          (engineReady ? 26 : 0) +
+          (driverReady ? 24 : 0) +
+          (firstFrameReady ? 22 : 0);
+        const statusLabel = !saveLoaded
+          ? 'Loading driver profile'
+          : !engineReady
+            ? 'Building sunset garage'
+            : !driverReady
+              ? 'Loading racing driver'
+              : !firstFrameReady
+                ? 'Rendering first frame'
+                : 'Ready to drive';
+        return (
+          <div
+            className={`fixed inset-0 z-50 flex flex-col justify-between overflow-hidden bg-[#080B10] text-[#F0F2F5] ${
+              loadingExiting ? 'vdp-load-exit' : ''
+            }`}
+            role="status"
+            aria-label={`Loading Velocity Drift Pro, ${realProgress}%`}
+          >
+            {/* Full-bleed cinematic sunset city artwork with subtle Ken Burns motion */}
+            <img
+              src={loadingSunsetBg}
+              alt=""
+              className="vdp-load-bg pointer-events-none absolute inset-0 w-full h-full object-cover object-center"
+            />
+            {/* Measured atmospheric scrim for razor-sharp branding & golden progress bar */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#080b10]/70 via-[#080b10]/18 to-[#080b10]/90"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#080b10]/75 via-transparent to-[#080b10]/45"
+            />
+
+            {/* Top-left motorsport brand lockup */}
+            <div className="relative z-10 p-6 sm:p-10 md:p-12">
+              <div className="inline-flex items-center gap-3">
+                <span className="inline-block w-1.5 h-10 sm:h-12 bg-[#FFBE0B] -skew-x-12 shadow-[0_0_20px_rgba(255,190,11,0.55)]" aria-hidden="true" />
+                <div>
+                  <h1 className="font-display italic font-black uppercase tracking-[0.06em] text-3xl sm:text-5xl md:text-6xl leading-none text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.65)]">
+                    Velocity <span className="text-[#FFBE0B]">Drift</span> Pro
+                  </h1>
+                  <div className="mt-1.5 text-[11px] sm:text-xs font-display font-bold uppercase tracking-[0.32em] text-slate-200/90 drop-shadow">
+                    Street &amp; Track Motorsport
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom sleek golden loading bar driven strictly by real initialization progress */}
+            <div className="relative z-10 px-6 sm:px-10 md:px-12 pb-8 sm:pb-11 max-w-2xl w-full mx-auto">
+              <div className="flex items-end justify-between gap-4 mb-2.5">
+                <span className="font-display italic font-bold uppercase tracking-[0.18em] text-xs sm:text-sm text-slate-200 drop-shadow">
+                  {statusLabel}
+                </span>
+                <span className="font-mono-hud font-bold text-sm sm:text-base text-[#FFBE0B] tabular-nums drop-shadow">
+                  {realProgress}%
+                </span>
+              </div>
+              <div className="h-[5px] w-full rounded-full bg-white/15 overflow-hidden border border-white/15 shadow-[0_0_20px_rgba(0,0,0,0.65)]">
+                <div
+                  className="h-full w-full origin-left bg-gradient-to-r from-[#ff8800] via-[#ffbe0b] to-[#ffe680] shadow-[0_0_18px_rgba(255,190,11,0.85)] transition-transform duration-300 ease-out"
+                  style={{ transform: `scaleX(${realProgress / 100})` }}
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </main>
   );
 }

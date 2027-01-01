@@ -1,7 +1,12 @@
 import React from 'react';
 import {
   ArrowRight,
+  BarChart3,
+  Bell,
+  BellOff,
+  Calendar,
   Camera,
+  Car,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,23 +15,31 @@ import {
   Flag,
   Gift,
   Globe,
+  Home,
   Lock,
   MapPin,
+  Maximize2,
+  Minimize2,
   Moon,
   Navigation,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   Rotate3d,
+  Settings,
+  Shield,
   Sparkles,
   Star,
   Sun,
   Target,
   Trophy,
   Tv,
+  User,
   Volume2,
   VolumeX,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -82,6 +95,21 @@ import {
 import { FOUNDRY_SECTOR_META, type FoundrySector } from '../game/stuntArena/arena';
 import { Minimap, MinimapHandle } from './Minimap';
 import { GameSaveData } from '../playgama';
+import {
+  computePlayerLevel,
+  EXPERT_UNLOCK_LEVEL,
+  EXTREME_UNLOCK_LEVEL,
+  PURSUIT_UNLOCK_LEVEL,
+} from '../game/playerLevel';
+import modeRacingImg from '../assets/images/mode_card_racing_1798818510767.jpg';
+import modeStuntImg from '../assets/images/mode_card_stunt_1798818510021.jpg';
+import modeTrafficImg from '../assets/images/mode_card_traffic_1798818511433.jpg';
+import modePursuitImg from '../assets/images/mode_card_pursuit_1798818511835.jpg';
+import homeSunsetBg from '../assets/images/loading_sunset_city_1798818511819.jpg';
+
+type MenuTab = 'home' | 'modes' | 'tracks' | 'garage';
+type PlayModeCardId = 'racing' | 'stunt' | 'traffic' | 'pursuit';
+type DifficultyTierId = 'rookie' | 'pro' | 'expert' | 'extreme';
 
 const GAME_MODES: GameMode[] = ['race', 'time_trial', 'drift', 'adventure', 'trick', 'traffic', 'free_drive'];
 const LAP_OPTIONS: LapCountOption[] = [1, 3, 5];
@@ -122,6 +150,7 @@ interface HudOverlayProps {
   onGarageFocus: (part: GarageFocusPart) => void;
   onTrialGarageItem: (kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow', id: string) => void;
   onGarageToggle: (open: boolean) => void;
+  onShowroomMode?: (mode: 'home' | 'garage' | 'modes') => void;
   onFinishArena: () => void;
   onStartRace: () => void;
   onNextLevel: () => void;
@@ -331,6 +360,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onGarageFocus,
   onTrialGarageItem,
   onGarageToggle,
+  onShowroomMode,
   onFinishArena,
   onStartRace,
   onNextLevel,
@@ -410,9 +440,36 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const isCasualAutoAccel = touchControlsEnabled && !oneHanded && saveData.controlLayout !== 'advanced';
   const thumbPointer = React.useRef<number | null>(null);
   const [showDrivingTip, setShowDrivingTip] = React.useState(true);
-  const [menuTab, setMenuTab] = React.useState<'circuits' | 'garage'>('circuits');
+  const [hideResultsCard, setHideResultsCard] = React.useState(false);
+  const [menuTab, setMenuTab] = React.useState<MenuTab>('home');
+  const [selectedModeCard, setSelectedModeCard] = React.useState<PlayModeCardId>('racing');
+  const [selectedDifficulty, setSelectedDifficulty] = React.useState<DifficultyTierId>('rookie');
+  const [showProgressionModal, setShowProgressionModal] = React.useState(false);
+  const [showSettingsModal, setShowSettingsModal] = React.useState(false);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [garageFocus, setGarageFocus] = React.useState<GarageFocusPart>('hero');
   const [garagePartTab, setGaragePartTab] = React.useState<'car' | 'tune' | 'paint' | 'spoiler' | 'rim' | 'underglow'>('car');
+  const playerLevel = React.useMemo(() => computePlayerLevel(saveData), [saveData]);
+
+  React.useEffect(() => {
+    const syncFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', syncFs);
+    return () => document.removeEventListener('fullscreenchange', syncFs);
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (document.fullscreenEnabled) {
+      void document.documentElement.requestFullscreen().catch(() => {});
+    }
+  };
+
+  React.useEffect(() => {
+    if (telemetry.phase !== 'finished') {
+      setHideResultsCard(false);
+    }
+  }, [telemetry.phase]);
   const [previewedItem, setPreviewedItem] = React.useState<{
     kind: 'car' | 'paint' | 'spoiler' | 'rim' | 'underglow';
     id: string;
@@ -434,15 +491,55 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     focusPart(tab === 'car' || tab === 'tune' ? 'hero' : tab);
   };
 
-  const switchMenuTab = (next: 'circuits' | 'garage') => {
+  const switchMenuTab = (next: MenuTab) => {
     setMenuTab(next);
     if (previewedItem) {
       setPreviewedItem(null);
       onRevertPreview();
     }
-    setGaragePartTab('car');
-    setGarageFocus('hero');
+    if (next === 'garage') {
+      setGaragePartTab('car');
+      setGarageFocus('hero');
+    }
     onGarageToggle(next === 'garage');
+    onShowroomMode?.(next === 'garage' ? 'garage' : next === 'modes' || next === 'tracks' ? 'modes' : 'home');
+  };
+
+  const handleLaunchModeCard = () => {
+    const lapsForDifficulty: LapCountOption =
+      selectedDifficulty === 'extreme' ? 5 : selectedDifficulty === 'expert' ? 3 : selectedDifficulty === 'pro' ? 3 : 1;
+    if (selectedModeCard === 'racing') {
+      onSetTotalLaps?.(lapsForDifficulty);
+      onSetGameMode('race');
+      const raceLvl =
+        selectedDifficulty === 'extreme' && saveData.unlockedLevels.includes(3)
+          ? 3
+          : selectedDifficulty === 'expert' && saveData.unlockedLevels.includes(2)
+            ? 2
+            : 1;
+      onSelectLevel(raceLvl as LevelId, 'race');
+      onStartRace();
+    } else if (selectedModeCard === 'stunt') {
+      onSelectLevel(4, 'trick');
+      onStartRace();
+    } else if (selectedModeCard === 'traffic') {
+      onSetTimeOfDay('day');
+      onSetGameMode('traffic');
+      onSelectLevel(1, 'traffic');
+      onStartRace();
+    } else if (selectedModeCard === 'pursuit' && playerLevel.isPursuitUnlocked) {
+      // Pursuit Mode operates as a high-intensity night traffic chase challenge
+      onSetTimeOfDay('night');
+      onSetGameMode('traffic');
+      onSelectLevel(saveData.unlockedLevels.includes(6) ? 6 : 1, 'traffic');
+      onStartRace();
+    }
+  };
+
+  const handleLaunchDriftEvent = () => {
+    onSetFoundryDriftEvent?.('foundry_grand_prix');
+    onSelectLevel(5, 'drift');
+    onStartRace();
   };
 
   const unlockedCars = saveData.unlockedCars || ['veloce_s7'];
@@ -459,8 +556,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   const equippedUnderglow: UnderglowId = saveData.equippedUnderglow || 'none';
 
   React.useEffect(() => {
+    if (telemetry.phase === 'menu' && menuTab === 'home') {
+      onShowroomMode?.('home');
+    }
+  }, [telemetry.phase, menuTab, onShowroomMode]);
+
+  React.useEffect(() => {
     if (telemetry.phase !== 'menu' && menuTab === 'garage') {
-      setMenuTab('circuits');
+      setMenuTab('home');
       setPreviewedItem(null);
       onGarageToggle(false);
     }
@@ -1034,11 +1137,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <div className="pointer-events-auto vdp-hud-panel flex flex-wrap items-center gap-2.5 px-3 py-2">
                 <button
                   type="button"
-                  onClick={() => switchMenuTab('circuits')}
+                  onClick={() => switchMenuTab('home')}
                   className="vdp-btn-secondary flex items-center gap-1 px-2.5 py-1 text-[11px] font-display uppercase tracking-wider whitespace-nowrap"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>{t.tracksTab}</span>
+                  <span>Home</span>
                 </button>
                 <span className="vdp-wordmark text-sm hidden sm:inline-flex">
                   <span className="vdp-wordmark-mark" aria-hidden="true" />
@@ -1146,7 +1249,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <div className="vdp-tab-group">
                   <button
                     type="button"
-                    onClick={() => switchMenuTab('circuits')}
+                    onClick={() => switchMenuTab('tracks')}
                     className="vdp-tab px-3 py-1 text-[11px]"
                   >
                     {t.tracksTab}
@@ -1637,20 +1740,543 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {telemetry.phase === 'menu' && menuTab === 'circuits' && (
-        <div className="pointer-events-auto fixed inset-0 z-0 flex menu-shell p-3 sm:p-4 items-center justify-center bg-[#080B10]/55">
+      {/* =====================================================================
+          HOMEPAGE — Real Interactive HTML/CSS/SVG Racing Menu Webpage
+          Clean UI-free sunset rooftop sports car artwork + live SVG/CSS HUD
+          Single currency ONLY: Cash (saveData.coins)
+         ===================================================================== */}
+      {telemetry.phase === 'menu' && menuTab === 'home' && (
+        <div className="pointer-events-auto fixed inset-0 z-10 overflow-hidden bg-[#080B10] flex flex-col justify-between p-4 sm:p-6 md:p-7">
+          {/* Clean UI-free photorealistic sunset city rooftop sports car background */}
+          <img
+            src={homeSunsetBg}
+            alt=""
+            aria-hidden="true"
+            className="vdp-load-bg pointer-events-none fixed inset-0 w-full h-full object-cover object-center select-none -z-20"
+            draggable={false}
+          />
+
+          {/* Warm sunset amber + cool indigo atmospheric grade matching reference */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 -z-10"
+            style={{
+              background:
+                'radial-gradient(ellipse 60% 50% at 18% 40%, rgba(255,120,24,0.18) 0%, transparent 70%), radial-gradient(ellipse 50% 45% at 42% 76%, rgba(56,189,248,0.14) 0%, transparent 70%), linear-gradient(180deg, rgba(8,10,18,0.52) 0%, rgba(8,10,18,0.08) 38%, rgba(8,10,18,0.18) 72%, rgba(8,10,18,0.62) 100%)',
+            }}
+          />
+
+          {/* Glowing neon orange double-chevron arrows anchored on the left steel gantry */}
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 220 96"
+            className="vdp-chevron-glow pointer-events-none fixed hidden sm:block left-[7.5%] top-[33%] w-[14vw] max-w-[205px] -z-10 opacity-90"
+          >
+            <defs>
+              <linearGradient id="vdpChevGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#ff7300" />
+                <stop offset="55%" stopColor="#ffb703" />
+                <stop offset="100%" stopColor="#ffe680" />
+              </linearGradient>
+            </defs>
+            <polygon points="8,8 46,8 84,48 46,88 8,88 46,48" fill="none" stroke="url(#vdpChevGrad)" strokeWidth="7" strokeLinejoin="round" />
+            <polygon points="86,8 124,8 162,48 124,88 86,88 124,48" fill="none" stroke="url(#vdpChevGrad)" strokeWidth="7" strokeLinejoin="round" />
+            <polygon points="18,18 42,18 70,48 42,78 18,78 46,48" fill="rgba(255,168,36,0.22)" />
+            <polygon points="96,18 120,18 148,48 120,78 96,78 124,48" fill="rgba(255,168,36,0.22)" />
+          </svg>
+
+          {/* Subtle warm orange rim wash behind right menu buttons for contrast */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-y-0 right-0 w-[44vw] max-w-[620px] bg-gradient-to-l from-[#080b12]/62 via-[#080b12]/28 to-transparent -z-10"
+          />
+
+          {/* TOP BAR: Driver Profile + Live Level/XP (left) | Live Cash + Audio Bell (right) */}
+          <header className="relative z-10 flex items-start justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setShowProgressionModal(true)}
+              className="vdp-glass-pill group flex items-center gap-3 sm:gap-3.5 pl-1.5 pr-5 py-1.5 rounded-full hover:border-[#FFBE0B]/65 transition-colors cursor-pointer"
+              aria-label={`Driver profile, level ${playerLevel.level}`}
+            >
+              <div className="w-11 h-11 sm:w-[54px] sm:h-[54px] rounded-full bg-gradient-to-b from-[#33394a] to-[#12151f] border-[2.5px] border-white/85 flex items-center justify-center shrink-0 shadow-inner">
+                <User className="w-7 h-7 sm:w-8 sm:h-8 text-slate-200 group-hover:text-white transition-colors" strokeWidth={1.9} />
+              </div>
+              <div className="text-left min-w-[128px] sm:min-w-[180px]">
+                <div className="font-display italic font-bold text-base sm:text-xl text-white leading-tight tracking-wide drop-shadow">
+                  Driver
+                </div>
+                <div className="flex items-center gap-2.5 mt-1">
+                  <span className="font-display italic font-bold text-xs sm:text-sm text-slate-200 whitespace-nowrap">
+                    Lv {playerLevel.level}
+                  </span>
+                  <div className="flex-1 h-[7px] sm:h-[8px] rounded-full bg-white/15 overflow-hidden border border-white/10">
+                    <div
+                      className="h-full w-full origin-left bg-gradient-to-r from-[#ff9e00] via-[#ffbe0b] to-[#ffe066] shadow-[0_0_10px_rgba(255,190,11,0.65)] transition-transform duration-300"
+                      style={{ transform: `scaleX(${Math.max(0.06, playerLevel.progress)})` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              {/* Single Currency: Cash (live saveData.coins) */}
+              <div className="vdp-glass-pill flex items-center gap-2 sm:gap-2.5 pl-2 pr-1.5 py-1.5 rounded-full">
+                <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-[#ffe680] via-[#ffbe0b] to-[#cc7a00] border border-[#fff2b2]/80 flex items-center justify-center shadow-[0_0_12px_rgba(255,190,11,0.45)] shrink-0">
+                  <Coins className="w-4 h-4 text-[#201400]" strokeWidth={2.5} />
+                </span>
+                <span className="font-display italic font-extrabold text-base sm:text-xl text-white tabular-nums tracking-tight px-0.5">
+                  {saveData.coins.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowProgressionModal(true)}
+                  className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-transparent hover:bg-[#FFBE0B] text-[#FFBE0B] hover:text-[#080B10] flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label="Daily bonus cash"
+                  title="Claim Daily Cash"
+                >
+                  <Plus className="w-4 h-4 sm:w-[18px] sm:h-[18px]" strokeWidth={2.6} />
+                </button>
+              </div>
+
+              {/* Bell / Audio Mute Toggle */}
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className="vdp-glass-pill w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center text-white hover:border-[#FFBE0B]/65 transition-colors cursor-pointer"
+                aria-label={telemetry.audioMuted ? 'Unmute audio' : 'Mute audio'}
+                title={telemetry.audioMuted ? 'Audio Muted' : 'Audio On'}
+              >
+                {telemetry.audioMuted ? (
+                  <BellOff className="w-5 h-5 text-slate-300" />
+                ) : (
+                  <Bell className="w-5 h-5 text-white fill-white" />
+                )}
+              </button>
+            </div>
+          </header>
+
+          {/* MIDDLE ROW: Left Vertical Utility Rail | Open Car Focal Zone | Right Slanted Action Stack */}
+          <div className="relative z-10 flex items-center justify-between gap-4 my-auto py-4">
+            {/* Left Vertical Utility Rail */}
+            <aside aria-label="Quick actions" className="flex flex-col gap-3 sm:gap-3.5">
+              <button
+                type="button"
+                onClick={() => setShowProgressionModal(true)}
+                className={`vdp-rail-btn relative w-12 h-12 sm:w-[60px] sm:h-[60px] rounded-[16px] flex items-center justify-center ${
+                  canClaimDaily ? 'is-gold text-[#FFBE0B]' : 'text-[#FFBE0B]'
+                }`}
+                aria-label="Daily Bonus Crate"
+                title="Daily Bonus Crate"
+              >
+                <Gift className="w-6 h-6 sm:w-7 sm:h-7 fill-[#FFBE0B]/20" strokeWidth={2.2} />
+                {canClaimDaily && (
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#ff3b30] border-2 border-[#080B10] shadow-[0_0_8px_rgba(255,59,48,0.8)]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowProgressionModal(true)}
+                className="vdp-rail-btn relative w-12 h-12 sm:w-[60px] sm:h-[60px] rounded-[16px] flex items-center justify-center text-white"
+                aria-label="Daily and Weekly Challenges"
+                title="Challenges"
+              >
+                <Calendar className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={2.1} />
+                {(dailyObjReady || weeklyReady) && (
+                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#FFBE0B] border-2 border-[#080B10]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowProgressionModal(true)}
+                className="vdp-rail-btn w-12 h-12 sm:w-[60px] sm:h-[60px] rounded-[16px] flex items-center justify-center text-white"
+                aria-label="Records and Progression"
+                title="Records & Unlocks"
+              >
+                <Trophy className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={2.1} />
+              </button>
+            </aside>
+
+            {/* Right Slanted Parallelogram Menu Stack */}
+            <nav
+              aria-label="Main menu"
+              className="flex flex-col items-end gap-3 sm:gap-4 pr-1 sm:pr-3 md:pr-5"
+            >
+              <button
+                type="button"
+                onClick={() => switchMenuTab('modes')}
+                className="vdp-slant vdp-slant-gold w-[216px] sm:w-[310px] md:w-[368px] lg:w-[404px] h-[58px] sm:h-[78px] md:h-[90px] rounded-[6px] px-5 sm:px-8 flex items-center justify-between"
+              >
+                <span className="vdp-slant-inner flex items-center gap-3 sm:gap-5">
+                  {/* Crisp checkered flag SVG matching reference */}
+                  <svg
+                    viewBox="0 0 36 36"
+                    className="w-7 h-7 sm:w-9 sm:h-9 md:w-11 md:h-11 shrink-0"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path d="M7 5L5 31" stroke="#090b10" strokeWidth="3.2" strokeLinecap="round" />
+                    <path d="M8 7C14 4 21 10 29 7L27 21C19 24 13 18 7 21Z" fill="#090b10" />
+                    <path d="M12.5 7.2L11.8 13.4L17 14L17.6 8C15.8 7.5 14 7 12.5 7.2Z" fill="#ffbe0b" />
+                    <path d="M22.8 8.3L22.2 14.3L27.4 13.5L28 7.6C26.2 8.2 24.5 8.5 22.8 8.3Z" fill="#ffbe0b" />
+                    <path d="M7.8 14L7.2 20L11.4 19.6L12 13.4L7.8 14Z" fill="#ffbe0b" />
+                    <path d="M17 14L16.4 20.1L21.7 20.4L22.3 14.3L17 14Z" fill="#ffbe0b" />
+                  </svg>
+                  <span className="font-display italic font-black uppercase tracking-[0.04em] text-3xl sm:text-4xl md:text-[46px] leading-none">
+                    Play
+                  </span>
+                </span>
+                <ChevronRight className="vdp-slant-inner w-7 h-7 sm:w-9 sm:h-9 text-[#090b10]" strokeWidth={3.2} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => switchMenuTab('garage')}
+                className="vdp-slant vdp-slant-dark w-[198px] sm:w-[278px] md:w-[326px] lg:w-[356px] h-[46px] sm:h-[58px] md:h-[64px] rounded-[5px] px-5 sm:px-8 flex items-center gap-3.5 sm:gap-5"
+              >
+                {/* Crisp Garage bay SVG icon matching reference */}
+                <svg
+                  viewBox="0 0 28 24"
+                  className="vdp-slant-inner w-6 h-5 sm:w-7 sm:h-6 text-white shrink-0"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M2 10L14 3l12 7v11h-4v-9H6v9H2V10z" />
+                  <rect x="8" y="14" width="12" height="2" rx="0.5" />
+                  <rect x="8" y="18" width="12" height="2.2" rx="0.5" />
+                </svg>
+                <span className="vdp-slant-inner font-display italic font-extrabold uppercase tracking-[0.06em] text-lg sm:text-2xl md:text-[25px] leading-none">
+                  Garage
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowProgressionModal(true)}
+                className="vdp-slant vdp-slant-dark w-[188px] sm:w-[264px] md:w-[308px] lg:w-[334px] h-[46px] sm:h-[58px] md:h-[64px] rounded-[5px] px-5 sm:px-8 flex items-center gap-3.5 sm:gap-5"
+              >
+                <BarChart3 className="vdp-slant-inner w-6 h-6 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.5} />
+                <span className="vdp-slant-inner font-display italic font-extrabold uppercase tracking-[0.06em] text-lg sm:text-2xl md:text-[25px] leading-none">
+                  Progression
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(true)}
+                className="vdp-slant vdp-slant-dark w-[178px] sm:w-[250px] md:w-[290px] lg:w-[314px] h-[46px] sm:h-[58px] md:h-[64px] rounded-[5px] px-5 sm:px-8 flex items-center gap-3.5 sm:gap-5"
+              >
+                <Settings className="vdp-slant-inner w-6 h-6 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.3} />
+                <span className="vdp-slant-inner font-display italic font-extrabold uppercase tracking-[0.06em] text-lg sm:text-2xl md:text-[25px] leading-none">
+                  Settings
+                </span>
+              </button>
+            </nav>
+          </div>
+
+          {/* BOTTOM BAR: Event Drift Challenge Banner (left) | Fullscreen Toggle (right) */}
+          <footer className="relative z-10 flex items-end justify-between gap-3">
+            <button
+              type="button"
+              onClick={handleLaunchDriftEvent}
+              className="vdp-event-card group flex items-center gap-3 sm:gap-4 pl-2 pr-4 sm:pr-5 py-2 text-left"
+            >
+              {/* Angled orange corner accents echoing the reference banner */}
+              <span aria-hidden="true" className="pointer-events-none absolute -top-[1px] -left-[1px] w-4 h-4 border-t-2 border-l-2 border-[#ffd166] rounded-tl-[8px]" />
+              <span aria-hidden="true" className="pointer-events-none absolute -bottom-[1px] -right-[1px] w-4 h-4 border-b-2 border-r-2 border-[#ffd166] rounded-br-[8px]" />
+
+              <div className="w-[86px] h-[54px] sm:w-[122px] sm:h-[68px] rounded-[5px] overflow-hidden shrink-0 border border-white/15 bg-[#121620]">
+                <img
+                  src={modeRacingImg}
+                  alt=""
+                  className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                />
+              </div>
+              <div className="pr-1">
+                <div className="font-display italic font-black uppercase tracking-[0.08em] text-sm sm:text-xl text-[#ff9f1c] leading-none drop-shadow">
+                  Event
+                </div>
+                <div className="flex items-center gap-1.5 mt-1 sm:mt-1.5">
+                  <span className="font-display italic font-black uppercase tracking-[0.03em] text-sm sm:text-lg text-white leading-none whitespace-nowrap">
+                    Drift Challenge
+                  </span>
+                  <span className="inline-flex items-center text-[#ff9f1c] group-hover:translate-x-1 transition-transform">
+                    <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 -mr-2.5" strokeWidth={3.2} />
+                    <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={3.2} />
+                  </span>
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              className="vdp-glass-pill w-11 h-11 sm:w-[54px] sm:h-[54px] rounded-[14px] flex items-center justify-center text-white hover:border-[#FFBE0B]/65 transition-colors cursor-pointer"
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.4} />
+              ) : (
+                <Maximize2 className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.4} />
+              )}
+            </button>
+          </footer>
+        </div>
+      )}
+
+      {/* =====================================================================
+          PLAY MODES SCREEN (Reference Image 1)
+          4 slanted cinematic cards: Racing, Stunt Mode, Traffic Run, Pursuit Mode
+          Single currency ONLY: Cash (saveData.coins)
+         ===================================================================== */}
+      {telemetry.phase === 'menu' && menuTab === 'modes' && (
+        <div className="pointer-events-auto fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-6 md:p-7 bg-[#080B10]/58 overflow-y-auto">
+          {/* Top Bar: Back + Play Modes Title | Cash + Home */}
+          <div className="flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => switchMenuTab('home')}
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg bg-[#0d111a]/88 border border-white/20 hover:border-[#FFBE0B]/70 flex items-center justify-center text-white transition-colors cursor-pointer shrink-0"
+                aria-label="Back to Home"
+              >
+                <ChevronLeft className="w-5 h-5" strokeWidth={2.5} />
+              </button>
+              <h1 className="font-display italic font-black uppercase tracking-[0.04em] text-2xl sm:text-3xl md:text-4xl leading-none drop-shadow-[0_4px_14px_rgba(0,0,0,0.65)]">
+                <span className="text-white">Play </span>
+                <span className="text-[#FFBE0B]">Modes</span>
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-2.5">
+              <div className="flex items-center gap-2 pl-2 pr-1 py-1 rounded-full bg-[#0c1018]/86 border border-white/20 shadow-[0_8px_22px_rgba(0,0,0,0.45)]">
+                <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-gradient-to-br from-[#ffe066] via-[#ffbe0b] to-[#cc7a00] flex items-center justify-center shrink-0">
+                  <Coins className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#1c1300]" strokeWidth={2.5} />
+                </span>
+                <span className="font-mono-hud font-bold text-sm sm:text-base text-white pr-1">
+                  {saveData.coins.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowProgressionModal(true)}
+                  className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white/10 hover:bg-[#FFBE0B] text-white hover:text-[#080B10] flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label="Daily rewards and cash"
+                >
+                  <Plus className="w-3.5 h-3.5" strokeWidth={2.6} />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => switchMenuTab('home')}
+                className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg bg-[#0d111a]/88 border border-white/20 hover:border-[#FFBE0B]/70 flex items-center justify-center text-white transition-colors cursor-pointer shrink-0"
+                aria-label="Home"
+                title="Home"
+              >
+                <Home className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Center: 4 Slanted Cinematic Mode Cards */}
+          <div className="my-auto py-4 sm:py-6 w-full max-w-[1380px] mx-auto px-1 sm:px-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5 md:gap-6">
+              {([
+                {
+                  id: 'racing' as PlayModeCardId,
+                  title: 'Racing',
+                  subtitle: 'Beat rivals and finish first',
+                  image: modeRacingImg,
+                  accent: 'gold',
+                  locked: false,
+                  lockText: '',
+                  icon: <Flag className="w-5 h-5 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.2} />,
+                },
+                {
+                  id: 'stunt' as PlayModeCardId,
+                  title: 'Stunt Mode',
+                  subtitle: 'Mega ramps, loops & insane stunts',
+                  image: modeStuntImg,
+                  accent: 'cyan',
+                  locked: false,
+                  lockText: '',
+                  icon: <Zap className="w-5 h-5 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.2} />,
+                },
+                {
+                  id: 'traffic' as PlayModeCardId,
+                  title: 'Traffic Run',
+                  subtitle: 'Drive through traffic and go as far as you can',
+                  image: modeTrafficImg,
+                  accent: 'amber',
+                  locked: false,
+                  lockText: '',
+                  icon: <Car className="w-5 h-5 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.2} />,
+                },
+                {
+                  id: 'pursuit' as PlayModeCardId,
+                  title: 'Pursuit Mode',
+                  subtitle: `High-speed night traffic challenge (Unlock at Lv. ${PURSUIT_UNLOCK_LEVEL})`,
+                  image: modePursuitImg,
+                  accent: 'slate',
+                  locked: !playerLevel.isPursuitUnlocked,
+                  lockText: `Unlock at Lv. ${PURSUIT_UNLOCK_LEVEL}`,
+                  icon: <Shield className="w-5 h-5 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.2} />,
+                },
+              ]).map((card) => {
+                const isSelected = selectedModeCard === card.id && !card.locked;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    data-accent={card.accent}
+                    disabled={card.locked}
+                    onClick={() => {
+                      if (!card.locked) setSelectedModeCard(card.id);
+                    }}
+                    className={`vdp-mode-card group text-left h-[220px] sm:h-[310px] md:h-[390px] lg:h-[430px] flex flex-col justify-between ${
+                      isSelected ? 'is-selected' : ''
+                    } ${card.locked ? 'is-locked' : ''}`}
+                    aria-pressed={isSelected}
+                  >
+                    <img
+                      src={card.image}
+                      alt=""
+                      className={`vdp-mode-card-media absolute inset-0 w-full h-full object-cover object-center ${
+                        card.locked ? 'grayscale opacity-50' : 'opacity-95'
+                      }`}
+                    />
+                    <div
+                      aria-hidden="true"
+                      className={`absolute inset-0 ${
+                        card.locked
+                          ? 'bg-gradient-to-b from-[#0b0e14]/82 via-[#0b0e14]/55 to-[#0b0e14]/88'
+                          : 'bg-gradient-to-b from-[#0b0e14]/82 via-[#0b0e14]/15 to-[#0b0e14]/72'
+                      }`}
+                    />
+
+                    <div className="vdp-mode-card-content relative z-10 p-3.5 sm:p-5 md:p-6">
+                      <div className="flex items-center gap-2 sm:gap-2.5">
+                        {card.icon}
+                        <span className="font-display italic font-black text-lg sm:text-2xl md:text-[26px] text-white leading-none drop-shadow">
+                          {card.title}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 sm:mt-2 font-display italic text-[11px] sm:text-sm text-slate-200/95 leading-snug max-w-[92%] drop-shadow">
+                        {card.subtitle}
+                      </p>
+                    </div>
+
+                    {card.locked && (
+                      <div className="vdp-mode-card-content relative z-10 my-auto mx-auto flex flex-col items-center gap-2 pb-10 sm:pb-14">
+                        <div className="w-14 h-14 sm:w-20 sm:h-20 rounded-full bg-[#0b0e14]/70 border border-white/25 flex items-center justify-center shadow-xl">
+                          <Lock className="w-7 h-7 sm:w-9 sm:h-9 text-white" strokeWidth={2.2} />
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded bg-[#0b0e14]/85 border border-white/20 text-[10px] sm:text-xs font-display font-bold uppercase tracking-wider text-slate-200">
+                          {card.lockText} · Lv {playerLevel.level}
+                        </span>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom Control Bar: Difficulty Segmented Control + Tracks & Options | Golden Start */}
+          <div className="flex flex-wrap items-center justify-between gap-3 shrink-0 w-full max-w-[1380px] mx-auto px-1 sm:px-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5 bg-[#0c1018]/86 border border-white/15 rounded-xl px-2.5 sm:px-3.5 py-2 shadow-[0_10px_28px_rgba(0,0,0,0.48)]">
+                <span className="font-display italic font-bold text-xs sm:text-sm text-slate-200 pr-1.5">
+                  Difficulty:
+                </span>
+                {([
+                  { id: 'rookie' as DifficultyTierId, label: 'Rookie', unlocked: true, reqLv: 1 },
+                  { id: 'pro' as DifficultyTierId, label: 'Pro', unlocked: true, reqLv: 1 },
+                  { id: 'expert' as DifficultyTierId, label: 'Expert', unlocked: playerLevel.isExpertUnlocked, reqLv: EXPERT_UNLOCK_LEVEL },
+                  { id: 'extreme' as DifficultyTierId, label: 'Extreme', unlocked: playerLevel.isExtremeUnlocked, reqLv: EXTREME_UNLOCK_LEVEL },
+                ]).map((diff) => {
+                  const active = selectedDifficulty === diff.id && diff.unlocked;
+                  return (
+                    <button
+                      key={diff.id}
+                      type="button"
+                      disabled={!diff.unlocked}
+                      onClick={() => {
+                        if (diff.unlocked) setSelectedDifficulty(diff.id);
+                      }}
+                      title={!diff.unlocked ? `Unlock at Lv. ${diff.reqLv}` : diff.label}
+                      className={`px-3 sm:px-5 py-1.5 rounded-md font-display italic font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#2a2210] border border-[#FFBE0B] text-white shadow-[0_0_14px_rgba(255,190,11,0.32)]'
+                          : !diff.unlocked
+                            ? 'bg-white/5 border border-white/10 text-slate-400 cursor-not-allowed'
+                            : 'bg-white/5 border border-white/15 text-slate-200 hover:border-white/40'
+                      }`}
+                    >
+                      <span>{diff.label}</span>
+                      {!diff.unlocked && <Lock className="w-3 h-3 opacity-80" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => switchMenuTab('tracks')}
+                className="vdp-btn-secondary px-3.5 py-2.5 text-xs font-display italic font-bold uppercase tracking-wider flex items-center gap-1.5"
+              >
+                <MapPin className="w-3.5 h-3.5 text-[#FFBE0B]" />
+                <span>Tracks &amp; Options</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLaunchModeCard}
+              className="vdp-slant vdp-slant-gold ml-auto px-8 sm:px-14 h-[52px] sm:h-[60px] rounded-md flex items-center justify-center gap-2.5"
+            >
+              <span className="vdp-slant-inner font-display italic font-black text-2xl sm:text-3xl tracking-wide leading-none">
+                Start
+              </span>
+              <Play className="vdp-slant-inner w-5 h-5 sm:w-6 sm:h-6 fill-[#0b0e14] text-[#0b0e14]" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Existing Full Tracks & Options Browser (reachable from Play Modes -> Tracks & Options) */}
+      {telemetry.phase === 'menu' && menuTab === 'tracks' && (
+        <div className="pointer-events-auto fixed inset-0 z-10 flex menu-shell p-3 sm:p-4 items-center justify-center bg-[#080B10]/62">
           <div className="game-panel vdp-panel vdp-enter w-full overflow-y-auto overscroll-contain p-4 sm:p-6 max-w-6xl max-h-[calc(100dvh-2rem)]">
-            {/* Header: Original Motorsport Wordmark, Credits, Day/Night, Language & Utility */}
+            {/* Header: Back to Play Modes, Wordmark, Cash, Day/Night, Language & Utility */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 mb-3 border-b border-white/10">
-              <div className="flex items-center gap-3 flex-wrap">
-                <h1 className="vdp-wordmark text-xl sm:text-2xl">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => switchMenuTab('modes')}
+                  className="vdp-btn-secondary flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-display uppercase tracking-wider"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Play Modes</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMenuTab('home')}
+                  className="vdp-btn-secondary p-1.5"
+                  aria-label="Home"
+                  title="Home"
+                >
+                  <Home className="w-3.5 h-3.5" />
+                </button>
+                <h1 className="vdp-wordmark text-lg sm:text-xl">
                   <span className="vdp-wordmark-mark" aria-hidden="true" />
                   <span>Velocity Drift Pro</span>
                 </h1>
                 <span className="h-4 w-px bg-white/15 hidden sm:inline-block" />
                 <div className="flex items-center gap-1.5 text-xs font-mono-hud text-[#FFBE0B] font-bold">
                   <Coins className="w-3.5 h-3.5 text-[#FFBE0B]" />
-                  <span>{saveData.coins.toLocaleString()} CR</span>
+                  <span>{saveData.coins.toLocaleString()}</span>
                 </div>
                 <button
                   type="button"
@@ -1708,7 +2334,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <div className="vdp-tab-group">
                 <button
                   type="button"
-                  onClick={() => switchMenuTab('circuits')}
+                  onClick={() => switchMenuTab('tracks')}
                   className="vdp-tab is-active px-4 py-1.5 text-xs"
                 >
                   {t.tracksTab}
@@ -2184,6 +2810,342 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
+      {/* Progression & Challenges Modal (opened from Homepage rail / PROGRESSION button) */}
+      {telemetry.phase === 'menu' && showProgressionModal && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#080B10]/76 p-4"
+          onClick={() => setShowProgressionModal(false)}
+        >
+          <div
+            className="game-panel vdp-panel vdp-hud-accent-gold vdp-enter w-full max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 mb-4 border-b border-white/10">
+              <div>
+                <h2 className="font-display italic font-black uppercase text-2xl text-white tracking-wide leading-none">
+                  Driver <span className="text-[#FFBE0B]">Progression</span>
+                </h2>
+                <p className="text-xs text-[#A2ACBA] mt-1 font-mono-hud">
+                  Lv {playerLevel.level} · {playerLevel.currentXp.toLocaleString()} / {playerLevel.nextLevelXp.toLocaleString()} XP
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProgressionModal(false)}
+                className="vdp-btn-secondary w-9 h-9 flex items-center justify-center"
+                aria-label="Close Progression"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="vdp-meter-track h-2 rounded-full mb-5">
+              <div
+                className="vdp-meter-fill bg-gradient-to-r from-[#ff9500] to-[#ffd23f]"
+                style={{ transform: `scaleX(${Math.max(0.03, playerLevel.progress)})` }}
+              />
+            </div>
+
+            {/* Daily Crate */}
+            <div className="vdp-surface p-3.5 mb-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-[#FFBE0B]/15 border border-[#FFBE0B]/40 flex items-center justify-center text-[#FFBE0B]">
+                  <Gift className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="font-display font-bold uppercase tracking-wide text-sm text-white">
+                    {t.dailyCrate}
+                  </div>
+                  <div className="text-xs text-[#A2ACBA]">
+                    Streak: {saveData.dailyStreak ?? 0} {(saveData.dailyStreak ?? 0) === 1 ? 'day' : 'days'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!canClaimDaily}
+                onClick={onClaimDailyCrate}
+                className={`px-4 py-2 text-xs font-display font-bold uppercase tracking-wider rounded-[4px] ${
+                  canClaimDaily ? 'vdp-btn-primary' : 'vdp-btn-secondary opacity-60 cursor-default'
+                }`}
+              >
+                {canClaimDaily ? `Claim +${nextCrateReward}` : t.dailyClaimed}
+              </button>
+            </div>
+
+            {/* Daily & Weekly Challenges */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-4">
+              <div className="vdp-surface p-3">
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="font-display font-bold uppercase text-white truncate">
+                    Daily · {dailyObjective.label}
+                  </span>
+                  <span className="font-mono-hud text-[#A2ACBA]">
+                    {Math.min(dailyObjProgress, dailyObjective.target)}/{dailyObjective.target}{dailyObjective.unit}
+                  </span>
+                </div>
+                <div className="vdp-meter-track mb-2">
+                  <div
+                    className={`vdp-meter-fill ${dailyObjClaimed || dailyObjReady ? 'bg-emerald-500' : 'bg-[#00B8D9]'}`}
+                    style={{ transform: `scaleX(${Math.min(1, dailyObjProgress / Math.max(1, dailyObjective.target))})` }}
+                  />
+                </div>
+                {dailyObjClaimed ? (
+                  <span className="text-[11px] font-display font-bold uppercase text-emerald-400">Completed</span>
+                ) : dailyObjReady ? (
+                  <button
+                    type="button"
+                    onClick={onClaimDailyObjective}
+                    className="vdp-btn-primary px-3 py-1 text-[11px]"
+                  >
+                    Claim +{dailyObjective.rewardCredits}
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-mono-hud text-[#FFBE0B]">Reward: +{dailyObjective.rewardCredits}</span>
+                )}
+              </div>
+
+              <div className="vdp-surface p-3">
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="font-display font-bold uppercase text-white truncate">
+                    Weekly · {weeklyChallenge.label}
+                  </span>
+                  <span className="font-mono-hud text-[#A2ACBA]">
+                    {Math.min(weeklyProgress, weeklyChallenge.target).toLocaleString()}/{weeklyChallenge.target.toLocaleString()}{weeklyChallenge.unit}
+                  </span>
+                </div>
+                <div className="vdp-meter-track mb-2">
+                  <div
+                    className={`vdp-meter-fill ${weeklyClaimed || weeklyReady ? 'bg-emerald-500' : 'bg-[#FFBE0B]'}`}
+                    style={{ transform: `scaleX(${Math.min(1, weeklyProgress / Math.max(1, weeklyChallenge.target))})` }}
+                  />
+                </div>
+                {weeklyClaimed ? (
+                  <span className="text-[11px] font-display font-bold uppercase text-emerald-400">Completed</span>
+                ) : weeklyReady ? (
+                  <button
+                    type="button"
+                    onClick={onClaimWeeklyChallenge}
+                    className="vdp-btn-primary px-3 py-1 text-[11px]"
+                  >
+                    Claim +{weeklyChallenge.rewardCredits}
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-mono-hud text-[#FFBE0B]">Reward: +{weeklyChallenge.rewardCredits}</span>
+                )}
+              </div>
+            </div>
+
+            {/* Personal Records */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+              <div className="vdp-surface p-2.5 text-center">
+                <div className="text-[10px] font-display uppercase tracking-wider text-[#768294]">Best Score</div>
+                <div className="font-mono-hud font-bold text-base text-[#FFBE0B] mt-0.5">{saveData.bestScore.toLocaleString()}</div>
+              </div>
+              <div className="vdp-surface p-2.5 text-center">
+                <div className="text-[10px] font-display uppercase tracking-wider text-[#768294]">Drift Combo</div>
+                <div className="font-mono-hud font-bold text-base text-white mt-0.5">x{Math.max(1, saveData.bestDriftCombo)}</div>
+              </div>
+              <div className="vdp-surface p-2.5 text-center">
+                <div className="text-[10px] font-display uppercase tracking-wider text-[#768294]">Traffic Best</div>
+                <div className="font-mono-hud font-bold text-base text-[#00B8D9] mt-0.5">{(saveData.trafficBestDistanceM ?? 0).toLocaleString()}m</div>
+              </div>
+              <div className="vdp-surface p-2.5 text-center">
+                <div className="text-[10px] font-display uppercase tracking-wider text-[#768294]">Stars</div>
+                <div className="font-mono-hud font-bold text-base text-white mt-0.5">{saveData.collectedStarIds?.length ?? 0}/12</div>
+              </div>
+            </div>
+
+            {/* Unlock Roadmap */}
+            <div className="border-t border-white/10 pt-3">
+              <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#A2ACBA] mb-2">
+                Level Unlocks
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                {[
+                  { label: 'Expert Difficulty', req: EXPERT_UNLOCK_LEVEL, ok: playerLevel.isExpertUnlocked },
+                  { label: 'Extreme Difficulty', req: EXTREME_UNLOCK_LEVEL, ok: playerLevel.isExtremeUnlocked },
+                  { label: 'Pursuit Mode', req: PURSUIT_UNLOCK_LEVEL, ok: playerLevel.isPursuitUnlocked },
+                ].map((u) => (
+                  <div
+                    key={u.label}
+                    className={`p-2 rounded border flex flex-col gap-0.5 ${
+                      u.ok ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-300' : 'bg-white/5 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    <span className="font-display font-bold uppercase text-[11px] leading-tight">{u.label}</span>
+                    <span className="font-mono-hud text-[10px] opacity-85">
+                      {u.ok ? 'Unlocked' : `Lv. ${u.req}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Settings Modal (opened from Homepage SETTINGS button) */}
+      {telemetry.phase === 'menu' && showSettingsModal && (
+        <div
+          className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-[#080B10]/76 p-4"
+          onClick={() => setShowSettingsModal(false)}
+        >
+          <div
+            className="game-panel vdp-panel vdp-hud-accent-gold vdp-enter w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 pb-3 mb-4 border-b border-white/10">
+              <h2 className="font-display italic font-black uppercase text-2xl text-white tracking-wide leading-none">
+                Game <span className="text-[#FFBE0B]">Settings</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                className="vdp-btn-secondary w-9 h-9 flex items-center justify-center"
+                aria-label="Close Settings"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-display font-bold uppercase tracking-wider text-slate-200">Audio</span>
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className="vdp-btn-secondary px-3 py-1.5 flex items-center gap-1.5"
+                >
+                  {telemetry.audioMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-[#FFBE0B]" />}
+                  <span>{telemetry.audioMuted ? 'Muted' : 'Enabled'}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-display font-bold uppercase tracking-wider text-slate-200">Environment</span>
+                <button
+                  type="button"
+                  onClick={() => onSetTimeOfDay(telemetry.timeOfDay === 'day' ? 'night' : 'day')}
+                  className="vdp-btn-secondary px-3 py-1.5 flex items-center gap-1.5"
+                >
+                  {telemetry.timeOfDay === 'night' ? (
+                    <Moon className="w-3.5 h-3.5 text-[#00B8D9]" />
+                  ) : (
+                    <Sun className="w-3.5 h-3.5 text-[#FFBE0B]" />
+                  )}
+                  <span>{telemetry.timeOfDay === 'night' ? t.night : t.day}</span>
+                </button>
+              </div>
+
+              {onSetGraphicsQuality && (
+                <div>
+                  <span className="font-display font-bold uppercase tracking-wider text-slate-200 block mb-1.5">
+                    Graphics Quality
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => onSetGraphicsQuality(preset)}
+                        className={`vdp-mode-btn py-1.5 text-[11px] ${
+                          (saveData.graphicsQuality || 'high') === preset ? 'is-active' : ''
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <span className="font-display font-bold uppercase tracking-wider text-slate-200 block mb-1.5">
+                  Language
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {LANGUAGE_LABELS.map((l) => (
+                    <button
+                      key={l.code}
+                      type="button"
+                      onClick={() => onSetLanguage(l.code)}
+                      className={`px-2.5 py-1.5 rounded-[4px] border text-[11px] font-bold cursor-pointer transition-colors ${
+                        (saveData.language || 'en') === l.code
+                          ? 'bg-[#FFBE0B] text-[#080B10] border-[#FFBE0B]'
+                          : 'bg-[#171D25] text-slate-200 border-white/15 hover:border-white/40'
+                      }`}
+                    >
+                      {l.flag} {l.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {onSetSteeringSensitivity && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-display font-bold uppercase tracking-wider text-slate-200">
+                      Steering Sensitivity
+                    </span>
+                    <span className="font-mono-hud text-[#FFBE0B]">
+                      {(saveData.steeringSensitivity ?? 1.0).toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.6}
+                    max={1.5}
+                    step={0.05}
+                    value={saveData.steeringSensitivity ?? 1.0}
+                    onChange={(e) => onSetSteeringSensitivity(Number(e.target.value))}
+                    className="w-full accent-[#FFBE0B] cursor-pointer"
+                  />
+                </div>
+              )}
+
+              {onSetReducedShake && (
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <span className="font-display font-bold uppercase tracking-wider text-slate-200">
+                    Reduced Camera Shake
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(saveData.reducedShake)}
+                    onChange={(e) => onSetReducedShake(e.target.checked)}
+                    className="accent-[#FFBE0B] w-4 h-4 cursor-pointer"
+                  />
+                </label>
+              )}
+
+              {touchControlsEnabled && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-display font-bold uppercase tracking-wider text-slate-200">
+                    Touch Controls
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onToggleTouchMode}
+                    className="vdp-btn-secondary px-3 py-1.5 text-[11px]"
+                  >
+                    {oneHanded ? 'One thumb' : 'Separate buttons'}
+                  </button>
+                </div>
+              )}
+
+              <details className="text-[11px] text-[#A2ACBA] border-t border-white/10 pt-3">
+                <summary className="cursor-pointer font-display uppercase tracking-wider hover:text-white">
+                  Credits &amp; Licences
+                </summary>
+                <p className="mt-2">Cipher by Kevin MacLeod (incompetech.com), CC BY 4.0.</p>
+                <p>Driver character: Quaternius Universal Base Characters (CC0).</p>
+                <p>Uses Playgama Bridge 2.5.2 under LGPL-3.0-or-later.</p>
+              </details>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Pause Overlay */}
       {telemetry.phase === 'paused' && (
         <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[#080B10]/72 p-3">
@@ -2317,52 +3279,145 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Post-Race / Post-Run Summary Card */}
-      {telemetry.phase === 'finished' && (
-        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[#080B10]/76 p-3">
-          <div className="game-panel vdp-panel vdp-hud-accent-gold vdp-enter max-h-full overflow-y-auto max-w-md w-full p-6">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <div className="flex items-center gap-2 text-[#FFBE0B] text-[11px] font-display font-bold uppercase tracking-wider">
-                <Flag className="w-3.5 h-3.5" />
-                <span>{telemetry.isArena ? 'Stunt Arena' : telemetry.levelName}</span>
-              </div>
-              {leaderboardStatus === 'submitted' && (
-                <span className="text-[10px] font-display font-bold uppercase tracking-wider text-emerald-400">
-                  Leaderboard Updated
-                </span>
-              )}
+      {/* Post-Race / Post-Run Celebratory Finish Experience */}
+      {telemetry.phase === 'finished' && (() => {
+        const isVictory =
+          telemetry.isArena ||
+          telemetry.gameMode === 'adventure' ||
+          telemetry.gameMode === 'trick' ||
+          telemetry.gameMode === 'traffic' ||
+          telemetry.gameMode === 'free_drive' ||
+          telemetry.gameMode === 'time_trial' ||
+          (telemetry.gameMode === 'drift'
+            ? lastEarnedMedal === 'gold' || lastRaceScore >= 1500
+            : telemetry.position === 1);
+        const isPodium = isVictory || telemetry.position <= 3 || lastEarnedMedal === 'silver';
+        const confettiColors = isVictory
+          ? ['#FFBE0B', '#FFD147', '#00B8D9', '#F0F2F5', '#22C55E', '#FFBE0B']
+          : ['#00B8D9', '#F0F2F5', '#FFBE0B', '#22C55E', '#EF4444'];
+        const confettiSpecs = Array.from({ length: 24 }, (_, idx) => {
+          const left = ((idx * 19 + 5) % 94) + 3;
+          const color = confettiColors[idx % confettiColors.length];
+          const delay = ((idx % 8) * 0.11).toFixed(2);
+          const dur = (2.8 + (idx % 5) * 0.35).toFixed(2);
+          const drift = `${idx % 2 === 0 ? '' : '-'}${18 + (idx % 4) * 14}px`;
+          const spin = `${idx % 2 === 0 ? '' : '-'}${420 + (idx % 3) * 180}deg`;
+          return { left, color, delay, dur, drift, spin };
+        });
+        const badgeLabel = isVictory ? 'VICTORY' : isPodium ? 'PODIUM FINISH' : 'CHECKERED FLAG';
+
+        return (
+          <div className={`pointer-events-none fixed inset-0 z-20 flex items-center justify-center overflow-y-auto p-3 transition-colors duration-300 ${hideResultsCard ? 'bg-transparent' : 'bg-[#080B10]/45'}`}>
+            {/* Lightweight CSS confetti rain flanking the live 3D car orbit & fireworks */}
+            <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+              {confettiSpecs.map((c, idx) => (
+                <span
+                  key={idx}
+                  className="vdp-confetti-piece"
+                  style={{
+                    left: `${c.left}%`,
+                    backgroundColor: c.color,
+                    ['--fall-delay' as string]: `${c.delay}s`,
+                    ['--fall-dur' as string]: `${c.dur}s`,
+                    ['--drift-x' as string]: c.drift,
+                    ['--spin-deg' as string]: c.spin,
+                  }}
+                />
+              ))}
             </div>
-            <h2 className="font-display text-3xl font-extrabold uppercase tracking-wide text-[#F0F2F5] mb-1">
-              {telemetry.isArena
-                ? 'Stunt Run Complete'
-                : telemetry.gameMode === 'drift'
-                  ? 'Drift Event Complete'
-                  : telemetry.gameMode === 'adventure'
-                    ? 'Horizon Run Complete'
-                    : telemetry.gameMode === 'traffic'
-                      ? 'Traffic Run Complete'
-                      : telemetry.gameMode === 'trick'
-                        ? 'Drift Challenge Done'
-                        : `Finished ${telemetry.position}${ordinal(telemetry.position)} Place`}
-            </h2>
-            {(newBestBadge || (lastEarnedMedal && lastEarnedMedal !== 'none')) && (
-              <div className="flex flex-wrap items-center gap-2 mb-2 text-[11px] font-display font-bold uppercase tracking-wider">
-                {newBestBadge && <span className="text-[#FFBE0B]">{newBestBadge}</span>}
-                {newBestBadge && lastEarnedMedal && lastEarnedMedal !== 'none' && (
-                  <span className="text-[#768294]">·</span>
-                )}
-                {lastEarnedMedal && lastEarnedMedal !== 'none' && (
-                  <span className={lastEarnedMedal === 'gold' ? 'text-[#FFBE0B]' : lastEarnedMedal === 'silver' ? 'text-[#F0F2F5]' : 'text-orange-400'}>
-                    {lastEarnedMedal} Medal
-                  </span>
-                )}
+
+            {/* Brief celebratory top flash banner */}
+            <div className="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-30">
+              <div className={`vdp-finish-banner px-4 py-1.5 rounded-[4px] border flex items-center gap-2 font-display text-xs font-extrabold uppercase tracking-[0.2em] ${
+                isVictory
+                  ? 'bg-[#0F141B]/95 border-[#FFBE0B] text-[#FFBE0B]'
+                  : isPodium
+                    ? 'bg-[#0F141B]/95 border-[#00B8D9] text-[#00B8D9]'
+                    : 'bg-[#0F141B]/95 border-white/25 text-[#F0F2F5]'
+              }`}>
+                {isVictory ? <Trophy className="w-3.5 h-3.5" /> : <Flag className="w-3.5 h-3.5" />}
+                <span>{badgeLabel}</span>
               </div>
-            )}
-            <p className="text-xs text-[#A2ACBA] font-mono-hud mb-3">
-              Time {formatMs(telemetry.totalTimeMs)}
-              {(telemetry.distanceM ?? 0) > 0 ? ` · ${(telemetry.distanceM ?? 0).toLocaleString()}m` : ''}
-              {telemetry.bestLapMs && !telemetry.isArena ? ` · Best ${formatMs(telemetry.bestLapMs)}` : ''}
-            </p>
+            </div>
+
+            {/* Toggle button so players can admire their celebrating car & fireworks */}
+            <button
+              type="button"
+              onClick={() => setHideResultsCard((prev) => !prev)}
+              className="pointer-events-auto fixed top-3 right-3 z-30 vdp-btn-secondary px-3 py-1.5 text-[11px] font-display uppercase tracking-wider flex items-center gap-1.5"
+            >
+              {hideResultsCard ? <Trophy className="w-3.5 h-3.5 text-[#FFBE0B]" /> : <Camera className="w-3.5 h-3.5 text-[#00B8D9]" />}
+              <span>{hideResultsCard ? 'Show Results' : 'View Car'}</span>
+            </button>
+
+            {!hideResultsCard && (
+              <div className="pointer-events-auto game-panel vdp-panel vdp-finish-card max-h-full overflow-y-auto max-w-md w-full overflow-hidden">
+                <div className="vdp-finish-checkers" aria-hidden="true" />
+                <div className="p-5 sm:p-6">
+                  <div className="flex items-start justify-between gap-3 mb-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`vdp-trophy-pop w-11 h-11 shrink-0 rounded-[5px] border flex items-center justify-center ${
+                          isVictory
+                            ? 'bg-[#FFBE0B]/15 border-[#FFBE0B]/70 text-[#FFBE0B]'
+                            : isPodium
+                              ? 'bg-[#00B8D9]/15 border-[#00B8D9]/60 text-[#00B8D9]'
+                              : 'bg-white/5 border-white/20 text-[#F0F2F5]'
+                        }`}
+                      >
+                        {isVictory ? (
+                          <Trophy className="w-6 h-6" />
+                        ) : isPodium ? (
+                          <Sparkles className="w-6 h-6" />
+                        ) : (
+                          <Flag className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-[#FFBE0B] text-[10px] font-display font-bold uppercase tracking-[0.16em]">
+                          <span>{badgeLabel}</span>
+                          <span className="text-[#768294]">·</span>
+                          <span className="text-[#A2ACBA] truncate">{telemetry.isArena ? 'Stunt Arena' : telemetry.levelName}</span>
+                        </div>
+                        <h2 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-wide text-[#F0F2F5] leading-tight">
+                          {telemetry.isArena
+                            ? 'Stunt Run Complete'
+                            : telemetry.gameMode === 'drift'
+                              ? 'Drift Event Complete'
+                              : telemetry.gameMode === 'adventure'
+                                ? 'Horizon Run Complete'
+                                : telemetry.gameMode === 'traffic'
+                                  ? 'Traffic Run Complete'
+                                  : telemetry.gameMode === 'trick'
+                                    ? 'Drift Challenge Done'
+                                    : `Finished ${telemetry.position}${ordinal(telemetry.position)} Place`}
+                        </h2>
+                      </div>
+                    </div>
+                    {leaderboardStatus === 'submitted' && (
+                      <span className="shrink-0 text-[10px] font-display font-bold uppercase tracking-wider text-emerald-400">
+                        Leaderboard Updated
+                      </span>
+                    )}
+                  </div>
+                  {(newBestBadge || (lastEarnedMedal && lastEarnedMedal !== 'none')) && (
+                    <div className="flex flex-wrap items-center gap-2 mb-2 text-[11px] font-display font-bold uppercase tracking-wider">
+                      {newBestBadge && <span className="text-[#FFBE0B]">{newBestBadge}</span>}
+                      {newBestBadge && lastEarnedMedal && lastEarnedMedal !== 'none' && (
+                        <span className="text-[#768294]">·</span>
+                      )}
+                      {lastEarnedMedal && lastEarnedMedal !== 'none' && (
+                        <span className={lastEarnedMedal === 'gold' ? 'text-[#FFBE0B]' : lastEarnedMedal === 'silver' ? 'text-[#F0F2F5]' : 'text-orange-400'}>
+                          {lastEarnedMedal} Medal
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <p className="text-xs text-[#A2ACBA] font-mono-hud mb-3">
+                    Time {formatMs(telemetry.totalTimeMs)}
+                    {(telemetry.distanceM ?? 0) > 0 ? ` · ${(telemetry.distanceM ?? 0).toLocaleString()}m` : ''}
+                    {telemetry.bestLapMs && !telemetry.isArena ? ` · Best ${formatMs(telemetry.bestLapMs)}` : ''}
+                  </p>
 
             {/* Next Car Unlock Progress Bar */}
             {(() => {
@@ -2527,10 +3582,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   <span>Tracks & Garage</span>
                 </button>
               </div>
-            </div>
+              </div>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Bottom Controls & Motorsport Telemetry Row */}
       {isPlaying && (

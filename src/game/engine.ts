@@ -35,6 +35,7 @@ import { LEVELS } from './levels';
 import { RacingTrack } from './track';
 import { createSupercar, SupercarRig } from './supercar';
 import { createRosterCar } from './carRosterModels';
+import { preloadRacingDriver } from './racingDriver';
 import { EffectsSystem } from './particles';
 import { RacingAudioEngine } from './audio';
 import { createSkyDome } from './sky';
@@ -388,6 +389,11 @@ export class RacingEngine {
   private horizonCheckpointM = HORIZON_CHECKPOINT_INTERVAL_M;
   private lastHorizonCheckpointM = 0;
   private finishLocked = false;
+  private celebrationActive = false;
+  private celebrationTimer = 0;
+  private celebrationBurstTimer = 0;
+  private celebrationYaw = 0;
+  private celebrationGoldHeavy = false;
   private collectedStarIds = new Set<string>();
   private trafficCars: TrafficCar[] = [];
   private trafficGroup = new THREE.Group();
@@ -427,11 +433,13 @@ export class RacingEngine {
   private menuOrbitAngle = 0;
   private menuOrbitRadius = 9.5;
   private garagePreviewActive = false;
+  private menuShowroomMode: 'home' | 'garage' | 'modes' = 'home';
   private activePlayerCarId: CarId = 'veloce_s7';
   private playerDriftGripMult = 1.0;
   private playerNitroDrainMult = 1.0;
   private showroomGroup = new THREE.Group();
   private showroomTurntableSpinner = new THREE.Group();
+  private showroomHeadlightBounce: THREE.PointLight | null = null;
   private showroomDustPoints: THREE.Points | null = null;
   private showroomGlowMat: THREE.MeshStandardMaterial | null = null;
   private showroomAccentMat: THREE.MeshStandardMaterial | null = null;
@@ -662,6 +670,9 @@ export class RacingEngine {
     this.smokeMesh.computeBoundingSphere();
     this.scene.add(this.smokeMesh);
 
+    // Kick off non-blocking shared CC0 rigged driver GLB load once for all 8 cars
+    void preloadRacingDriver().catch(() => {});
+
     for (const cfg of RACER_CONFIGS) {
       const rig = createSupercar(cfg, this.textures, this.isSoftwareGl);
       this.scene.add(rig.root);
@@ -711,58 +722,69 @@ export class RacingEngine {
   private buildShowroomEnvironment(): THREE.Texture {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x111722);
+    envScene.background = new THREE.Color(0x1b2136);
 
-    // Textured dark slate architectural chamber reflection shell (prevents dead black paint reflections)
-    const shellGeo = new THREE.BoxGeometry(28, 12, 28);
-    const shellMat = new THREE.MeshBasicMaterial({ color: 0x161d29, side: THREE.BackSide });
+    // Warm sunset horizon card vs cool twilight ceiling for rich automotive paint reflections
+    const shellGeo = new THREE.SphereGeometry(22, 24, 16);
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 256;
+    skyCanvas.height = 128;
+    const sCtx = skyCanvas.getContext('2d');
+    if (sCtx) {
+      const grad = sCtx.createLinearGradient(0, 0, 0, 128);
+      grad.addColorStop(0.0, '#16203a');
+      grad.addColorStop(0.32, '#3a3054');
+      grad.addColorStop(0.50, '#d96b43');
+      grad.addColorStop(0.58, '#ffb061');
+      grad.addColorStop(0.64, '#242b40');
+      grad.addColorStop(1.0, '#0f1522');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, 256, 128);
+    }
+    const skyTex = new THREE.CanvasTexture(skyCanvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const shellMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide });
     envScene.add(new THREE.Mesh(shellGeo, shellMat));
 
-    // Controlled softbox linear light strips (crisp highlights on curves without blowing out white paint)
-    const stripGeo = new THREE.PlaneGeometry(14, 0.85);
-    const stripMat = new THREE.MeshBasicMaterial({ color: 0xc2d4ea, side: THREE.DoubleSide });
-    const added: Array<{ dispose: () => void }> = [shellGeo, shellMat, stripGeo, stripMat];
+    const added: Array<{ dispose: () => void }> = [shellGeo, skyTex, shellMat];
 
-    for (const zOff of [-4.6, -2.2, 2.2, 4.6]) {
+    // Elongated overhead cool-blue industrial LED strips for razor-sharp hood/roof highlights
+    const stripGeo = new THREE.PlaneGeometry(14, 0.72);
+    const stripMat = new THREE.MeshBasicMaterial({ color: 0xbde0ff, side: THREE.DoubleSide });
+    added.push(stripGeo, stripMat);
+    for (const zOff of [-4.4, -1.9, 1.9, 4.4]) {
       const strip = new THREE.Mesh(stripGeo, stripMat);
-      strip.position.set(0, 5.75, zOff);
+      strip.position.set(0, 6.2, zOff);
       strip.rotation.x = Math.PI / 2;
       envScene.add(strip);
     }
 
-    // Overhead hexagonal softbox ring signature in reflections
-    const hexRingGeo = new THREE.RingGeometry(3.2, 3.62, 6);
-    const hexRingMat = new THREE.MeshBasicMaterial({ color: 0xd0e3f8, side: THREE.DoubleSide });
-    const hexRing = new THREE.Mesh(hexRingGeo, hexRingMat);
-    hexRing.position.set(0, 5.55, 0);
-    hexRing.rotation.x = Math.PI / 2;
-    hexRing.rotation.z = Math.PI / 6;
-    envScene.add(hexRing);
-    added.push(hexRingGeo, hexRingMat);
+    // Warm orange sunset bounce card on horizon side & crisp cool blue bounce on headlight side
+    const horizonGeo = new THREE.PlaneGeometry(16, 4.5);
+    const horizonMat = new THREE.MeshBasicMaterial({ color: 0xff8c42, side: THREE.DoubleSide });
+    const horizonCard = new THREE.Mesh(horizonGeo, horizonMat);
+    horizonCard.position.set(-10.5, 2.2, -9.5);
+    horizonCard.lookAt(0, 1.0, 0);
+    envScene.add(horizonCard);
 
-    // Soft cool cyan, emerald & warm champagne side bounce cards matching garage walls
-    const pillarGeo = new THREE.PlaneGeometry(0.42, 7.6);
-    const cyanMat = new THREE.MeshBasicMaterial({ color: 0x2c8fb8, side: THREE.DoubleSide });
-    const emeraldMat = new THREE.MeshBasicMaterial({ color: 0x1e8a6b, side: THREE.DoubleSide });
-    const warmKeyMat = new THREE.MeshBasicMaterial({ color: 0xcfbda0, side: THREE.DoubleSide });
-    const keyGeo = new THREE.PlaneGeometry(6.0, 2.6);
-    const keyCard = new THREE.Mesh(keyGeo, warmKeyMat);
-    keyCard.position.set(9.2, 3.2, 8.8);
-    keyCard.lookAt(0, 0, 0);
-    envScene.add(keyCard);
-    added.push(pillarGeo, cyanMat, emeraldMat, warmKeyMat, keyGeo);
+    const blueCardGeo = new THREE.PlaneGeometry(8, 3.0);
+    const blueCardMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide });
+    const blueCard = new THREE.Mesh(blueCardGeo, blueCardMat);
+    blueCard.position.set(8.5, 1.4, 9.0);
+    blueCard.lookAt(0, 0.6, 0);
+    envScene.add(blueCard);
 
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      const p = new THREE.Mesh(pillarGeo, i % 2 === 0 ? cyanMat : emeraldMat);
-      p.position.set(Math.sin(a) * 12.2, 0.5, Math.cos(a) * 12.2);
-      p.lookAt(0, 0.5, 0);
-      envScene.add(p);
-    }
+    const amberStripGeo = new THREE.PlaneGeometry(6.5, 0.9);
+    const amberStripMat = new THREE.MeshBasicMaterial({ color: 0xffaa2b, side: THREE.DoubleSide });
+    const amberCard = new THREE.Mesh(amberStripGeo, amberStripMat);
+    amberCard.position.set(-9.5, 2.8, 3.5);
+    amberCard.lookAt(0, 1.0, 0);
+    envScene.add(amberCard);
+    added.push(horizonGeo, horizonMat, blueCardGeo, blueCardMat, amberStripGeo, amberStripMat);
 
     let tex: THREE.Texture;
     try {
-      tex = pmrem.fromScene(envScene, 0.02).texture;
+      tex = pmrem.fromScene(envScene, 0.025).texture;
     } finally {
       pmrem.dispose();
       for (const d of added) d.dispose();
@@ -779,371 +801,502 @@ export class RacingEngine {
       RectAreaLightUniformsLib.init();
     }
 
-    // Procedural dark obsidian/charcoal polished concrete floor texture
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    // 1. Wet industrial concrete floor texture (albedo + puddle roughness map)
     const floorCanvas = document.createElement('canvas');
     floorCanvas.width = 512;
     floorCanvas.height = 512;
     const fCtx = floorCanvas.getContext('2d');
-    if (fCtx) {
-      fCtx.fillStyle = '#0d121b';
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = 512;
+    roughCanvas.height = 512;
+    const rCtx = roughCanvas.getContext('2d');
+    if (fCtx && rCtx) {
+      fCtx.fillStyle = '#191d26';
       fCtx.fillRect(0, 0, 512, 512);
-      // Subtle concrete micro-grain & trowel clouds
-      for (let i = 0; i < 1600; i++) {
+      // Base semi-rough damp concrete
+      rCtx.fillStyle = '#9c9c9c';
+      rCtx.fillRect(0, 0, 512, 512);
+
+      // Concrete trowel variation & grit
+      for (let i = 0; i < 1800; i++) {
         const x = Math.random() * 512;
         const y = Math.random() * 512;
-        const r = 1 + Math.random() * 4;
-        const lum = 14 + Math.floor(Math.random() * 14);
-        fCtx.fillStyle = `rgba(${lum}, ${lum + 4}, ${lum + 10}, 0.22)`;
+        const r = 1 + Math.random() * 5;
+        const lum = 18 + Math.floor(Math.random() * 20);
+        fCtx.fillStyle = `rgba(${lum}, ${lum + 3}, ${lum + 9}, 0.24)`;
         fCtx.beginPath();
         fCtx.arc(x, y, r, 0, Math.PI * 2);
         fCtx.fill();
+        const rVal = 110 + Math.floor(Math.random() * 90);
+        rCtx.fillStyle = `rgba(${rVal}, ${rVal}, ${rVal}, 0.22)`;
+        rCtx.beginPath();
+        rCtx.arc(x, y, r * 1.3, 0, Math.PI * 2);
+        rCtx.fill();
       }
-      // Faint architectural radial expansion joints
-      fCtx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
-      fCtx.lineWidth = 1.5;
-      fCtx.beginPath();
-      fCtx.arc(256, 256, 118, 0, Math.PI * 2);
-      fCtx.stroke();
-      fCtx.beginPath();
-      fCtx.arc(256, 256, 196, 0, Math.PI * 2);
-      fCtx.stroke();
-      for (let i = 0; i < 12; i++) {
-        const a = (i / 12) * Math.PI * 2;
+
+      // Expansive mirror-wet puddles catching sunset orange & cool blue headlights
+      const puddles: Array<[number, number, number, number]> = [
+        [256, 290, 145, 92],
+        [150, 195, 115, 70],
+        [372, 235, 128, 76],
+        [220, 415, 130, 62],
+        [330, 135, 100, 58],
+        [110, 355, 85, 52],
+      ];
+      for (const [px, py, rx, ry] of puddles) {
+        fCtx.save();
+        fCtx.translate(px, py);
+        fCtx.scale(1, ry / rx);
+        const pAlb = fCtx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx);
+        pAlb.addColorStop(0, 'rgba(8, 10, 16, 0.58)');
+        pAlb.addColorStop(0.7, 'rgba(10, 13, 20, 0.34)');
+        pAlb.addColorStop(1, 'rgba(10, 13, 20, 0)');
+        fCtx.fillStyle = pAlb;
         fCtx.beginPath();
-        fCtx.moveTo(256 + Math.cos(a) * 60, 256 + Math.sin(a) * 60);
-        fCtx.lineTo(256 + Math.cos(a) * 256, 256 + Math.sin(a) * 256);
+        fCtx.arc(0, 0, rx, 0, Math.PI * 2);
+        fCtx.fill();
+        fCtx.restore();
+
+        rCtx.save();
+        rCtx.translate(px, py);
+        rCtx.scale(1, ry / rx);
+        const pR = rCtx.createRadialGradient(0, 0, rx * 0.12, 0, 0, rx);
+        pR.addColorStop(0, 'rgba(10, 10, 10, 0.96)');
+        pR.addColorStop(0.68, 'rgba(24, 24, 24, 0.85)');
+        pR.addColorStop(1, 'rgba(130, 130, 130, 0)');
+        rCtx.fillStyle = pR;
+        rCtx.beginPath();
+        rCtx.arc(0, 0, rx, 0, Math.PI * 2);
+        rCtx.fill();
+        rCtx.restore();
+      }
+
+      // Crisp concrete slab expansion joints
+      fCtx.strokeStyle = 'rgba(10, 12, 18, 0.55)';
+      fCtx.lineWidth = 2;
+      for (const pos of [128, 256, 384]) {
+        fCtx.beginPath();
+        fCtx.moveTo(pos, 0);
+        fCtx.lineTo(pos, 512);
+        fCtx.stroke();
+        fCtx.beginPath();
+        fCtx.moveTo(0, pos);
+        fCtx.lineTo(512, pos);
         fCtx.stroke();
       }
     }
     const floorTex = new THREE.CanvasTexture(floorCanvas);
     floorTex.colorSpace = THREE.SRGBColorSpace;
-    floorTex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    floorTex.wrapS = THREE.RepeatWrapping;
+    floorTex.wrapT = THREE.RepeatWrapping;
+    floorTex.repeat.set(3, 3);
+    floorTex.anisotropy = maxAniso;
 
-    // Procedural dark slate/charcoal architectural bay wall panel texture (visible ribbed concrete/metal panels)
-    const wallCanvas = document.createElement('canvas');
-    wallCanvas.width = 512;
-    wallCanvas.height = 256;
-    const wCtx = wallCanvas.getContext('2d');
-    if (wCtx) {
-      const wg = wCtx.createLinearGradient(0, 0, 0, 256);
-      wg.addColorStop(0.0, '#141923');
-      wg.addColorStop(0.55, '#1b2230');
-      wg.addColorStop(1.0, '#121721');
-      wCtx.fillStyle = wg;
-      wCtx.fillRect(0, 0, 512, 256);
+    const floorRoughTex = new THREE.CanvasTexture(roughCanvas);
+    floorRoughTex.wrapS = THREE.RepeatWrapping;
+    floorRoughTex.wrapT = THREE.RepeatWrapping;
+    floorRoughTex.repeat.set(3, 3);
+    floorRoughTex.anisotropy = maxAniso;
 
-      // Subtle vertical acoustic slat ribs
-      for (let x = 0; x < 512; x += 16) {
-        wCtx.fillStyle = x % 32 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.14)';
-        wCtx.fillRect(x, 0, 2, 256);
-      }
-      // Subtle slate stone/brushed surface noise
-      for (let i = 0; i < 900; i++) {
-        const px = Math.random() * 512;
-        const py = Math.random() * 256;
-        const shade = 24 + Math.floor(Math.random() * 18);
-        wCtx.fillStyle = `rgba(${shade}, ${shade + 6}, ${shade + 14}, 0.16)`;
-        wCtx.fillRect(px, py, 3 + Math.random() * 10, 1.5);
-      }
-      // Horizontal architectural cladding seams
-      wCtx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
-      wCtx.lineWidth = 2;
-      for (const yLine of [52, 118, 186, 224]) {
-        wCtx.beginPath();
-        wCtx.moveTo(0, yLine);
-        wCtx.lineTo(512, yLine);
-        wCtx.stroke();
-      }
-    }
-    const wallTex = new THREE.CanvasTexture(wallCanvas);
-    wallTex.colorSpace = THREE.SRGBColorSpace;
-    wallTex.wrapS = THREE.RepeatWrapping;
-    wallTex.wrapT = THREE.ClampToEdgeWrapping;
-    wallTex.repeat.set(6, 1);
-    wallTex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-
-    // Main enclosed dark slate polished concrete floor (y = -0.11 so turntable plinth lifts crisply)
-    const chamberRadius = 14.5;
-    const chamberHeight = 8.4;
-    const floorGeo = new THREE.CircleGeometry(chamberRadius + 0.6, 72);
+    // Large wet industrial rooftop concrete floor (y = -0.02 so car sits directly on wet concrete)
+    const floorGeo = new THREE.CircleGeometry(28, 72);
     floorGeo.rotateX(-Math.PI / 2);
     const floorMat = new THREE.MeshPhysicalMaterial({
-      color: 0x161c28,
+      color: 0x3b4252,
       map: floorTex,
-      metalness: 0.36,
-      roughness: 0.32,
-      clearcoat: 0.52,
-      clearcoatRoughness: 0.24,
-      envMapIntensity: 0.82,
+      roughnessMap: floorRoughTex,
+      metalness: 0.42,
+      roughness: 0.72,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.55,
     });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    floorMesh.position.y = -0.11;
+    floorMesh.position.y = -0.03;
     floorMesh.receiveShadow = true;
     this.showroomGroup.add(floorMesh);
 
-    // Textured dark slate/charcoal architectural walls (#141923, clearly readable with gentle fill)
-    const wallGeo = new THREE.CylinderGeometry(chamberRadius, chamberRadius, chamberHeight, 64, 1, true);
-    const wallMat = new THREE.MeshStandardMaterial({
-      color: 0x202735,
-      map: wallTex,
-      emissive: 0x111722,
-      emissiveIntensity: 0.42,
-      metalness: 0.22,
-      roughness: 0.72,
-      envMapIntensity: 0.58,
+    // 2. Curved City Skyline at Sunset Panorama Backdrop (1024x512 CanvasTexture)
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 1024;
+    skyCanvas.height = 512;
+    const sCtx = skyCanvas.getContext('2d');
+    if (sCtx) {
+      // Sunset sky gradient: deep indigo-violet -> dusty mauve -> warm tangerine -> golden peach horizon
+      const skyGrad = sCtx.createLinearGradient(0, 0, 0, 512);
+      skyGrad.addColorStop(0.0, '#181a30');
+      skyGrad.addColorStop(0.24, '#362a4b');
+      skyGrad.addColorStop(0.46, '#7b435b');
+      skyGrad.addColorStop(0.64, '#d16b47');
+      skyGrad.addColorStop(0.76, '#f6a855');
+      skyGrad.addColorStop(0.84, '#35263d');
+      skyGrad.addColorStop(1.0, '#10131e');
+      sCtx.fillStyle = skyGrad;
+      sCtx.fillRect(0, 0, 1024, 512);
+
+      // Soft warm glowing sunset cloud streaks across upper sky
+      for (let i = 0; i < 26; i++) {
+        const cx = (i * 97 + 40) % 1024;
+        const cy = 65 + ((i * 53) % 210);
+        const cw = 120 + (i % 5) * 65;
+        const ch = 12 + (i % 3) * 14;
+        const cGrad = sCtx.createRadialGradient(cx, cy, 4, cx, cy, cw * 0.55);
+        cGrad.addColorStop(0, cy > 180 ? 'rgba(255, 166, 94, 0.36)' : 'rgba(235, 128, 112, 0.24)');
+        cGrad.addColorStop(1, 'rgba(120, 62, 88, 0)');
+        sCtx.save();
+        sCtx.translate(cx, cy);
+        sCtx.scale(1, ch / (cw * 0.55));
+        sCtx.fillStyle = cGrad;
+        sCtx.beginPath();
+        sCtx.arc(0, 0, cw * 0.55, 0, Math.PI * 2);
+        sCtx.fill();
+        sCtx.restore();
+      }
+
+      // Soft sun glow behind skyline horizon
+      const sunX = 560;
+      const sunY = 330;
+      const sunGlow = sCtx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 260);
+      sunGlow.addColorStop(0, 'rgba(255, 226, 168, 0.72)');
+      sunGlow.addColorStop(0.28, 'rgba(255, 148, 72, 0.38)');
+      sunGlow.addColorStop(0.65, 'rgba(220, 92, 68, 0.12)');
+      sunGlow.addColorStop(1, 'rgba(40, 26, 48, 0)');
+      sCtx.fillStyle = sunGlow;
+      sCtx.fillRect(0, 0, 1024, 512);
+
+      // Distant mountain ridge silhouettes
+      sCtx.fillStyle = '#2d263e';
+      sCtx.beginPath();
+      sCtx.moveTo(0, 420);
+      for (let x = 0; x <= 1024; x += 24) {
+        const ridge =
+          Math.sin(x * 0.008) * 34 +
+          Math.sin(x * 0.021 + 1.4) * 18 +
+          Math.cos(x * 0.004) * 20;
+        sCtx.lineTo(x, 352 - Math.abs(ridge));
+      }
+      sCtx.lineTo(1024, 420);
+      sCtx.closePath();
+      sCtx.fill();
+
+      // Far misty skyscraper layer
+      sCtx.fillStyle = '#242338';
+      for (let x = 0; x < 1024; x += 18) {
+        const seed = Math.abs(Math.sin(x * 12.9898) * 43758.5453) % 1;
+        const h = 36 + seed * 108;
+        const w = 10 + (seed * 16);
+        sCtx.fillRect(x, 396 - h, w, h + 18);
+      }
+
+      // Mid/Foreground crisp city skyline towers with glowing windows & amber rim highlights
+      for (let i = 0; i < 64; i++) {
+        const x = (i * 17.5 - 10) % 1030;
+        const s1 = Math.abs(Math.sin((i + 1) * 78.233) * 43758.5453) % 1;
+        const s2 = Math.abs(Math.sin((i + 3) * 19.13) * 19191.23) % 1;
+        const isHeroTower = i === 18 || i === 29 || i === 42 || i === 51;
+        const w = isHeroTower ? 28 + s1 * 14 : 14 + s1 * 22;
+        const h = isHeroTower ? 132 + s2 * 76 : 42 + s2 * 96;
+        const topY = 412 - h;
+
+        sCtx.fillStyle = i % 2 === 0 ? '#181a2a' : '#1f2134';
+        sCtx.fillRect(x, topY, w, h + 30);
+
+        // Warm sunset edge light along right/top of taller towers
+        sCtx.fillStyle = 'rgba(255, 166, 98, 0.25)';
+        sCtx.fillRect(x + w - 2, topY, 2, h);
+
+        // Subtle spire on hero skyscrapers
+        if (isHeroTower) {
+          sCtx.fillStyle = '#1d1f32';
+          sCtx.fillRect(x + w * 0.45, topY - 26, 2.5, 26);
+          sCtx.fillStyle = '#ff6b4a';
+          sCtx.fillRect(x + w * 0.45 - 1, topY - 28, 4.5, 3);
+        }
+
+        // Tiny glowing window clusters
+        for (let wy = topY + 6; wy < 402; wy += 7) {
+          for (let wx = x + 3; wx < x + w - 4; wx += 5) {
+            const lit = Math.abs(Math.sin(wx * 3.17 + wy * 7.31)) % 1;
+            if (lit > 0.62) {
+              sCtx.fillStyle = lit > 0.87 ? 'rgba(255, 208, 126, 0.72)' : 'rgba(130, 198, 255, 0.42)';
+              sCtx.fillRect(wx, wy, 2.2, 2.8);
+            }
+          }
+        }
+      }
+
+      // Soft dusk horizon mist band tying city into rooftop edge
+      const mist = sCtx.createLinearGradient(0, 345, 0, 465);
+      mist.addColorStop(0, 'rgba(244, 152, 86, 0)');
+      mist.addColorStop(0.55, 'rgba(196, 114, 92, 0.28)');
+      mist.addColorStop(1, 'rgba(14, 16, 26, 0.92)');
+      sCtx.fillStyle = mist;
+      sCtx.fillRect(0, 345, 1024, 125);
+    }
+
+    const skyDomeTex = new THREE.CanvasTexture(skyCanvas);
+    skyDomeTex.colorSpace = THREE.SRGBColorSpace;
+    skyDomeTex.wrapS = THREE.RepeatWrapping;
+    skyDomeTex.wrapT = THREE.ClampToEdgeWrapping;
+    skyDomeTex.anisotropy = maxAniso;
+
+    const panoramaGeo = new THREE.CylinderGeometry(36, 36, 26, 64, 1, true);
+    const panoramaMat = new THREE.MeshBasicMaterial({
+      map: skyDomeTex,
       side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
     });
-    const wallMesh = new THREE.Mesh(wallGeo, wallMat);
-    wallMesh.position.y = chamberHeight * 0.5 - 0.11;
-    this.showroomGroup.add(wallMesh);
+    const panoramaMesh = new THREE.Mesh(panoramaGeo, panoramaMat);
+    panoramaMesh.position.y = 6.2;
+    panoramaMesh.rotation.y = Math.PI * 0.78;
+    this.showroomGroup.add(panoramaMesh);
 
-    // Brushed metallic architectural trim rails & skirting sealing wall bays
-    const darkMetalMat = new THREE.MeshStandardMaterial({
-      color: 0x1d2534,
-      metalness: 0.72,
-      roughness: 0.34,
-      envMapIntensity: 0.75,
-    });
-    const brushedTrimMat = new THREE.MeshStandardMaterial({
-      color: 0x5c6b80,
-      metalness: 0.86,
-      roughness: 0.28,
-      envMapIntensity: 0.9,
-    });
-    const baseTrimGeo = new THREE.TorusGeometry(chamberRadius - 0.08, 0.12, 10, 72);
-    baseTrimGeo.rotateX(Math.PI / 2);
-    const baseTrim = new THREE.Mesh(baseTrimGeo, darkMetalMat);
-    baseTrim.position.y = -0.01;
-    this.showroomGroup.add(baseTrim);
-
-    const railGeo = new THREE.TorusGeometry(chamberRadius - 0.16, 0.055, 8, 72);
-    railGeo.rotateX(Math.PI / 2);
-    const midRail = new THREE.Mesh(railGeo, brushedTrimMat);
-    midRail.position.y = 2.05;
-    const upperRail = new THREE.Mesh(railGeo, brushedTrimMat);
-    upperRail.position.y = 6.35;
-    this.showroomGroup.add(midRail, upperRail);
-
-    // Dark matte slate architectural ceiling slab
-    const ceilingGeo = new THREE.CircleGeometry(chamberRadius + 0.5, 64);
-    ceilingGeo.rotateX(Math.PI / 2);
-    const ceilingMat = new THREE.MeshStandardMaterial({
-      color: 0x111620,
-      metalness: 0.18,
-      roughness: 0.84,
-      envMapIntensity: 0.35,
-    });
-    const ceilingMesh = new THREE.Mesh(ceilingGeo, ceilingMat);
-    ceilingMesh.position.y = chamberHeight - 0.12;
-    this.showroomGroup.add(ceilingMesh);
-
-    // Glowing architectural accent materials (calibrated below blowout, crisp HDR edges)
-    const cyanNeonMat = new THREE.MeshStandardMaterial({
-      color: 0x67e8f9,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 1.28,
-      roughness: 0.18,
-      toneMapped: false,
-    });
-    const emeraldGoldNeonMat = new THREE.MeshStandardMaterial({
-      color: 0x6ee7b7,
-      emissive: 0x10b981,
-      emissiveIntensity: 1.15,
-      roughness: 0.18,
-      toneMapped: false,
-    });
-    this.showroomAccentMat = emeraldGoldNeonMat;
-
-    // Sleek horizontal glowing cyan/emerald wall light bands encircling the showroom bay
-    const wallStripGeo = new THREE.TorusGeometry(chamberRadius - 0.22, 0.032, 8, 72);
-    wallStripGeo.rotateX(Math.PI / 2);
-    const lowerWallGlow = new THREE.Mesh(wallStripGeo, cyanNeonMat);
-    lowerWallGlow.position.y = 0.26;
-    const midWallGlow = new THREE.Mesh(wallStripGeo, emeraldGoldNeonMat);
-    midWallGlow.position.y = 2.15;
-    const upperWallGlow = new THREE.Mesh(wallStripGeo, cyanNeonMat);
-    upperWallGlow.position.y = 6.22;
-    this.showroomGroup.add(lowerWallGlow, midWallGlow, upperWallGlow);
-
-    // 12 Garage bay structural pilasters + vertical light accents
-    const pilasterGeo = new THREE.BoxGeometry(0.62, chamberHeight - 0.15, 0.44);
-    const pilasterCapGeo = new THREE.BoxGeometry(0.76, 0.24, 0.56);
-    const neonBarGeo = new THREE.BoxGeometry(0.065, chamberHeight - 1.5, 0.065);
-    for (let i = 0; i < 12; i++) {
-      const angle = (i / 12) * Math.PI * 2;
-      const px = Math.sin(angle) * (chamberRadius - 0.26);
-      const pz = Math.cos(angle) * (chamberRadius - 0.26);
-      const pilaster = new THREE.Mesh(pilasterGeo, darkMetalMat);
-      pilaster.position.set(px, chamberHeight * 0.5 - 0.11, pz);
-      pilaster.lookAt(0, chamberHeight * 0.5 - 0.11, 0);
-      this.showroomGroup.add(pilaster);
-
-      const cap = new THREE.Mesh(pilasterCapGeo, brushedTrimMat);
-      cap.position.set(px, 2.08, pz);
-      cap.lookAt(0, 2.08, 0);
-      this.showroomGroup.add(cap);
-
-      const bar = new THREE.Mesh(neonBarGeo, i % 3 === 0 ? emeraldGoldNeonMat : cyanNeonMat);
-      bar.position.set(
-        Math.sin(angle) * (chamberRadius - 0.52),
-        chamberHeight * 0.5 - 0.12,
-        Math.cos(angle) * (chamberRadius - 0.52)
-      );
-      bar.lookAt(0, chamberHeight * 0.5 - 0.12, 0);
-      this.showroomGroup.add(bar);
-    }
-
-    // Overhead ceiling steel gantry frame + hexagonal LED softbox light panels
-    const ledSoftboxMat = new THREE.MeshStandardMaterial({
-      color: 0xe6eff9,
-      emissive: 0xcbe0f7,
-      emissiveIntensity: 1.18,
-      roughness: 0.22,
-      toneMapped: false,
-    });
-    const frameBeamLongGeo = new THREE.BoxGeometry(10.6, 0.18, 0.18);
-    const frameBeamCrossGeo = new THREE.BoxGeometry(0.18, 0.18, 7.6);
-    const gantryY = chamberHeight - 1.05;
-    for (const zBeam of [-3.7, 3.7]) {
-      const beam = new THREE.Mesh(frameBeamLongGeo, darkMetalMat);
-      beam.position.set(0, gantryY, zBeam);
-      this.showroomGroup.add(beam);
-    }
-    for (const xBeam of [-5.2, -1.75, 1.75, 5.2]) {
-      const beam = new THREE.Mesh(frameBeamCrossGeo, darkMetalMat);
-      beam.position.set(xBeam, gantryY, 0);
-      this.showroomGroup.add(beam);
-    }
-
-    // Hexagonal glowing LED softbox cluster suspended overhead for crisp roof/windshield reflections
-    const hexFrameGeo = new THREE.CylinderGeometry(1.18, 1.18, 0.11, 6, 1, true);
-    const hexEdgeGeo = new THREE.RingGeometry(0.96, 1.16, 6);
-    hexEdgeGeo.rotateX(Math.PI / 2);
-    const hexCenterGeo = new THREE.CircleGeometry(0.92, 6);
-    hexCenterGeo.rotateX(Math.PI / 2);
-    const hexPanelMat = new THREE.MeshStandardMaterial({
-      color: 0xd9e8f8,
-      emissive: 0xbdd6f2,
-      emissiveIntensity: 0.88,
-      roughness: 0.38,
-      side: THREE.DoubleSide,
-    });
-    const hexPositions: Array<[number, number]> = [
-      [0, 0],
-      [2.12, 0],
-      [-2.12, 0],
-      [1.06, 1.84],
-      [-1.06, 1.84],
-      [1.06, -1.84],
-      [-1.06, -1.84],
-      [3.18, 1.84],
-      [-3.18, 1.84],
-      [3.18, -1.84],
-      [-3.18, -1.84],
-    ];
-    for (const [hx, hz] of hexPositions) {
-      const hFrame = new THREE.Mesh(hexFrameGeo, brushedTrimMat);
-      hFrame.position.set(hx, gantryY - 0.11, hz);
-      hFrame.rotation.y = Math.PI / 6;
-      const hEdge = new THREE.Mesh(hexEdgeGeo, ledSoftboxMat);
-      hEdge.position.set(hx, gantryY - 0.165, hz);
-      hEdge.rotation.z = Math.PI / 6;
-      const hPanel = new THREE.Mesh(hexCenterGeo, hexPanelMat);
-      hPanel.position.set(hx, gantryY - 0.14, hz);
-      hPanel.rotation.z = Math.PI / 6;
-      this.showroomGroup.add(hFrame, hEdge, hPanel);
-    }
-
-    // Outer linear ceiling softbox accent rails flanking the hex cluster
-    const ledStripGeo = new THREE.BoxGeometry(11.4, 0.06, 0.18);
-    const ledStripHousingGeo = new THREE.BoxGeometry(11.7, 0.11, 0.34);
-    for (const zOff of [-4.6, 4.6]) {
-      const housing = new THREE.Mesh(ledStripHousingGeo, darkMetalMat);
-      housing.position.set(0, gantryY + 0.04, zOff);
-      const strip = new THREE.Mesh(ledStripGeo, ledSoftboxMat);
-      strip.position.set(0, gantryY - 0.02, zOff);
-      this.showroomGroup.add(housing, strip);
-    }
-
-    // Dark brushed-obsidian circular turntable podium (top face at local y = 0)
-    const plinthGeo = new THREE.CylinderGeometry(4.06, 4.44, 0.12, 72);
-    const plinthMat = new THREE.MeshPhysicalMaterial({
-      color: 0x111722,
-      metalness: 0.46,
-      roughness: 0.28,
-      clearcoat: 0.62,
-      clearcoatRoughness: 0.22,
+    // 3. Industrial Steel Gantry, Rooftop Parapet & Left Bay Wall
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0x202633,
+      metalness: 0.76,
+      roughness: 0.44,
       envMapIntensity: 0.85,
     });
-    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
-    plinth.position.y = -0.06;
-    plinth.receiveShadow = true;
-    this.showroomGroup.add(plinth);
+    const steelTrimMat = new THREE.MeshStandardMaterial({
+      color: 0x455064,
+      metalness: 0.84,
+      roughness: 0.34,
+      envMapIntensity: 0.95,
+    });
+    const darkConcreteMat = new THREE.MeshStandardMaterial({
+      color: 0x252b38,
+      metalness: 0.14,
+      roughness: 0.82,
+      envMapIntensity: 0.45,
+    });
 
-    // Rotating glowing cyan/emerald-gold turntable ring & 24 subtle radial tick marks
+    // Subtle open-terrace parapet curb curving along far back horizon edge (keeps skyline fully open)
+    const parapetGeo = new THREE.TorusGeometry(13.8, 0.24, 6, 48, Math.PI * 1.45);
+    parapetGeo.rotateX(Math.PI / 2);
+    const parapet = new THREE.Mesh(parapetGeo, darkConcreteMat);
+    parapet.position.y = 0.22;
+    parapet.rotation.z = Math.PI * 0.28;
+    this.showroomGroup.add(parapet);
+
+    // Industrial steel gantry framing the rear-left bay (echoing Image 2 composition)
+    const columnGeo = new THREE.BoxGeometry(0.46, 8.8, 0.46);
+    const trussLongGeo = new THREE.BoxGeometry(11.8, 0.42, 0.38);
+    const trussCrossGeo = new THREE.BoxGeometry(0.32, 0.32, 6.2);
+    const colPositions: Array<[number, number]> = [
+      [-6.8, -5.6],
+      [-2.2, -7.8],
+      [-8.4, -1.0],
+      [-7.2, 3.6],
+    ];
+    for (const [cx, cz] of colPositions) {
+      const col = new THREE.Mesh(columnGeo, steelMat);
+      col.position.set(cx, 4.35, cz);
+      this.showroomGroup.add(col);
+      // Cross flange cap near base
+      const footing = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.32, 0.76), steelTrimMat);
+      footing.position.set(cx, 0.14, cz);
+      this.showroomGroup.add(footing);
+    }
+    const rearBeam = new THREE.Mesh(trussLongGeo, steelMat);
+    rearBeam.position.set(-4.6, 8.2, -6.2);
+    rearBeam.rotation.y = 0.42;
+    const lowerCrossBeam = new THREE.Mesh(trussLongGeo, steelTrimMat);
+    lowerCrossBeam.position.set(-4.6, 6.1, -6.2);
+    lowerCrossBeam.rotation.y = 0.42;
+    this.showroomGroup.add(rearBeam, lowerCrossBeam);
+
+    for (let i = 0; i < 3; i++) {
+      const cross = new THREE.Mesh(trussCrossGeo, steelMat);
+      cross.position.set(-6.9 + i * 2.1, 7.6, -2.5 - i * 1.4);
+      cross.rotation.y = 0.42;
+      this.showroomGroup.add(cross);
+    }
+
+    // Diagonal brace beam on left gantry
+    const braceGeo = new THREE.BoxGeometry(0.14, 5.2, 0.14);
+    const braceA = new THREE.Mesh(braceGeo, steelTrimMat);
+    braceA.position.set(-7.6, 4.8, -3.2);
+    braceA.rotation.x = 0.58;
+    const braceB = new THREE.Mesh(braceGeo, steelTrimMat);
+    braceB.position.set(-4.5, 6.9, -6.7);
+    braceB.rotation.z = 0.62;
+    this.showroomGroup.add(braceA, braceB);
+
+    // Partial concrete back-left bay wall with cool blue & warm amber overhead tube lights
+    const bayWallGeo = new THREE.BoxGeometry(0.45, 7.4, 8.8);
+    const bayWall = new THREE.Mesh(bayWallGeo, darkConcreteMat);
+    bayWall.position.set(-8.6, 3.65, -2.2);
+    bayWall.rotation.y = 0.25;
+    this.showroomGroup.add(bayWall);
+
+    // Hanging crimson-slate motorsport banner on rear-left gantry column
+    const bannerCanvas = document.createElement('canvas');
+    bannerCanvas.width = 128;
+    bannerCanvas.height = 256;
+    const bCtx = bannerCanvas.getContext('2d');
+    if (bCtx) {
+      const bg = bCtx.createLinearGradient(0, 0, 0, 256);
+      bg.addColorStop(0, '#5a1e2e');
+      bg.addColorStop(0.55, '#8c2b36');
+      bg.addColorStop(1, '#261826');
+      bCtx.fillStyle = bg;
+      bCtx.fillRect(0, 0, 128, 256);
+      bCtx.fillStyle = '#ffbe0b';
+      bCtx.fillRect(10, 0, 8, 256);
+      bCtx.fillStyle = 'rgba(255,255,255,0.88)';
+      bCtx.font = 'bold 28px sans-serif';
+      bCtx.textAlign = 'center';
+      bCtx.fillText('VDP', 68, 92);
+      bCtx.font = 'bold 14px sans-serif';
+      bCtx.fillStyle = 'rgba(255,190,11,0.92)';
+      bCtx.fillText('SERIES', 68, 118);
+      bCtx.strokeStyle = 'rgba(255,255,255,0.28)';
+      bCtx.lineWidth = 3;
+      bCtx.beginPath();
+      bCtx.moveTo(28, 152);
+      bCtx.lineTo(106, 152);
+      bCtx.stroke();
+    }
+    const bannerTex = new THREE.CanvasTexture(bannerCanvas);
+    bannerTex.colorSpace = THREE.SRGBColorSpace;
+    const bannerGeo = new THREE.PlaneGeometry(1.15, 2.35);
+    const bannerMat = new THREE.MeshStandardMaterial({
+      map: bannerTex,
+      roughness: 0.72,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
+    bannerMesh.position.set(-2.2, 5.1, -7.2);
+    bannerMesh.rotation.y = 0.35;
+    this.showroomGroup.add(bannerMesh);
+
+    // 4. Glowing Warm Orange Industrial Chevron Sign (>>) matching Image 2 left-mid backdrop
+    const chevCanvas = document.createElement('canvas');
+    chevCanvas.width = 512;
+    chevCanvas.height = 192;
+    const cCtx = chevCanvas.getContext('2d');
+    if (cCtx) {
+      cCtx.clearRect(0, 0, 512, 192);
+      const drawChev = (ox: number) => {
+        const g = cCtx.createLinearGradient(ox, 0, ox + 170, 0);
+        g.addColorStop(0, '#ff8010');
+        g.addColorStop(0.55, '#ffb428');
+        g.addColorStop(1, '#ffe078');
+        cCtx.fillStyle = g;
+        cCtx.beginPath();
+        cCtx.moveTo(ox, 18);
+        cCtx.lineTo(ox + 72, 18);
+        cCtx.lineTo(ox + 150, 96);
+        cCtx.lineTo(ox + 72, 174);
+        cCtx.lineTo(ox, 174);
+        cCtx.lineTo(ox + 78, 96);
+        cCtx.closePath();
+        cCtx.fill();
+      };
+      drawChev(24);
+      drawChev(240);
+    }
+    const chevTex = new THREE.CanvasTexture(chevCanvas);
+    chevTex.colorSpace = THREE.SRGBColorSpace;
+    const chevGeo = new THREE.PlaneGeometry(4.4, 1.55);
+    const chevMat = new THREE.MeshBasicMaterial({
+      map: chevTex,
+      transparent: true,
+      color: new THREE.Color(1.85, 1.15, 0.45),
+      toneMapped: false,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const chevSign = new THREE.Mesh(chevGeo, chevMat);
+    chevSign.position.set(-6.15, 1.95, -4.15);
+    chevSign.rotation.y = 0.72;
+    this.showroomGroup.add(chevSign);
+
+    // Industrial neon tube strips (warm amber + cool ice-blue gantry accents)
+    const warmOrangeNeonMat = new THREE.MeshStandardMaterial({
+      color: 0xffc069,
+      emissive: 0xff7a18,
+      emissiveIntensity: 1.85,
+      roughness: 0.18,
+      toneMapped: false,
+    });
+    const coolBlueNeonMat = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.65,
+      roughness: 0.18,
+      toneMapped: false,
+    });
+    this.showroomAccentMat = warmOrangeNeonMat;
+
+    const stripGeo = new THREE.BoxGeometry(2.6, 0.08, 0.09);
+    const amberStripA = new THREE.Mesh(stripGeo, warmOrangeNeonMat);
+    amberStripA.position.set(-5.8, 5.9, -5.4);
+    amberStripA.rotation.y = 0.42;
+    const amberStripB = new THREE.Mesh(stripGeo, warmOrangeNeonMat);
+    amberStripB.position.set(-4.2, 0.42, -7.8);
+    amberStripB.rotation.y = 0.35;
+    const blueStripA = new THREE.Mesh(stripGeo, coolBlueNeonMat);
+    blueStripA.position.set(-7.1, 6.8, -1.8);
+    blueStripA.rotation.y = 1.25;
+    const blueStripB = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.07, 0.09), coolBlueNeonMat);
+    blueStripB.position.set(-3.1, 7.6, -6.4);
+    blueStripB.rotation.y = 0.42;
+    this.showroomGroup.add(amberStripA, amberStripB, blueStripA, blueStripB);
+
+    // 5. Sleek flush circular turntable rim & ticks (minimal, non-intrusive on wet rooftop)
     this.showroomTurntableSpinner.clear();
-    const innerSteelGeo = new THREE.RingGeometry(3.26, 3.36, 72);
+    const innerSteelGeo = new THREE.RingGeometry(3.28, 3.36, 72);
     innerSteelGeo.rotateX(-Math.PI / 2);
     const innerSteelMat = new THREE.MeshStandardMaterial({
-      color: 0x7c8ca3,
-      metalness: 0.88,
-      roughness: 0.28,
+      color: 0x6b7a90,
+      metalness: 0.85,
+      roughness: 0.32,
+      transparent: true,
+      opacity: 0.48,
     });
     const innerSteel = new THREE.Mesh(innerSteelGeo, innerSteelMat);
-    innerSteel.position.y = 0.005;
+    innerSteel.position.y = -0.015;
     this.showroomTurntableSpinner.add(innerSteel);
 
-    const ledRingGeo = new THREE.TorusGeometry(3.96, 0.032, 12, 96);
+    const ledRingGeo = new THREE.TorusGeometry(3.96, 0.024, 10, 96);
     ledRingGeo.rotateX(Math.PI / 2);
     const ledRingMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
       emissive: 0x0ea5e9,
-      emissiveIntensity: 1.3,
-      roughness: 0.18,
+      emissiveIntensity: 0.85,
+      roughness: 0.22,
       toneMapped: false,
     });
     const ledRing = new THREE.Mesh(ledRingGeo, ledRingMat);
-    ledRing.position.y = 0.008;
+    ledRing.position.y = -0.012;
     this.showroomGlowMat = ledRingMat;
     this.showroomTurntableSpinner.add(ledRing);
 
-    // 24 subtle radial brushed-metallic & accent tick marks around the rotating turntable
-    const majorTickGeo = new THREE.BoxGeometry(0.05, 0.012, 0.34);
-    const minorTickGeo = new THREE.BoxGeometry(0.025, 0.008, 0.19);
-    const tickGoldMat = new THREE.MeshStandardMaterial({
-      color: 0xdcb464,
-      emissive: 0xb47c24,
-      emissiveIntensity: 1.02,
-      roughness: 0.25,
-      toneMapped: false,
-    });
+    const tickGeo = new THREE.BoxGeometry(0.036, 0.008, 0.24);
     for (let i = 0; i < 24; i++) {
       const a = (i / 24) * Math.PI * 2;
-      const isMajor = i % 3 === 0;
-      const mat = isMajor ? (i % 6 === 0 ? emeraldGoldNeonMat : tickGoldMat) : brushedTrimMat;
-      const tick = new THREE.Mesh(isMajor ? majorTickGeo : minorTickGeo, mat);
-      const rTick = isMajor ? 3.64 : 3.55;
-      tick.position.set(Math.sin(a) * rTick, 0.006, Math.cos(a) * rTick);
+      const isMajor = i % 6 === 0;
+      const tick = new THREE.Mesh(tickGeo, isMajor ? warmOrangeNeonMat : steelTrimMat);
+      tick.position.set(Math.sin(a) * 3.62, -0.014, Math.cos(a) * 3.62);
       tick.rotation.y = a;
       this.showroomTurntableSpinner.add(tick);
     }
     this.showroomGroup.add(this.showroomTurntableSpinner);
 
-    // Outer recessed dark bevel collar around the glowing turntable ring
-    const rimGeo = new THREE.TorusGeometry(4.10, 0.058, 10, 96);
-    rimGeo.rotateX(Math.PI / 2);
-    const rim = new THREE.Mesh(rimGeo, darkMetalMat);
-    rim.position.y = -0.028;
-    this.showroomGroup.add(rim);
-
-    // Subtle floating dust motes (THREE.Points) drifting softly in the studio air
-    const dustCount = 110;
+    // 6. Subtle floating dusk haze / dust particles drifting around the rooftop bay
+    const dustCount = 120;
     const dustPositions = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
-      const rad = 1.6 + Math.sqrt(Math.random()) * 7.4;
+      const rad = 2.0 + Math.sqrt(Math.random()) * 9.5;
       const ang = Math.random() * Math.PI * 2;
       dustPositions[i * 3] = Math.cos(ang) * rad;
-      dustPositions[i * 3 + 1] = 0.45 + Math.random() * 5.6;
+      dustPositions[i * 3 + 1] = 0.25 + Math.random() * 4.8;
       dustPositions[i * 3 + 2] = Math.sin(ang) * rad;
     }
     const dustGeo = new THREE.BufferGeometry();
@@ -1154,60 +1307,61 @@ export class RacingEngine {
     const dCtx = dustCanvas.getContext('2d');
     if (dCtx) {
       const dGrad = dCtx.createRadialGradient(16, 16, 1, 16, 16, 15);
-      dGrad.addColorStop(0, 'rgba(203,213,225,0.75)');
-      dGrad.addColorStop(0.5, 'rgba(148,163,184,0.28)');
-      dGrad.addColorStop(1, 'rgba(148,163,184,0.0)');
+      dGrad.addColorStop(0, 'rgba(255, 198, 138, 0.72)');
+      dGrad.addColorStop(0.5, 'rgba(186, 148, 128, 0.24)');
+      dGrad.addColorStop(1, 'rgba(148, 163, 184, 0)');
       dCtx.fillStyle = dGrad;
       dCtx.fillRect(0, 0, 32, 32);
     }
     const dustTex = new THREE.CanvasTexture(dustCanvas);
     dustTex.colorSpace = THREE.SRGBColorSpace;
     const dustMat = new THREE.PointsMaterial({
-      size: 0.072,
+      size: 0.095,
       map: dustTex,
       transparent: true,
-      opacity: 0.30,
+      opacity: 0.32,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     this.showroomDustPoints = new THREE.Points(dustGeo, dustMat);
     this.showroomGroup.add(this.showroomDustPoints);
 
-    // Balanced, glare-free Automotive Studio Lighting Rig (~30% softer overhead keySpot prevents roof glare)
-    const keySpot = new THREE.SpotLight(0xfff4e4, 29, 30, Math.PI * 0.35, 0.9, 2.0);
-    keySpot.position.set(6.8, 7.2, 7.4);
+    // 7. Cinematic Sunset + Cool Blue Automotive Lighting Rig
+    // Cool ice-blue front 3/4 key sculpting hood creases and dark metallic paint
+    const keySpot = new THREE.SpotLight(0xd8ecff, 34, 34, Math.PI * 0.34, 0.85, 1.8);
+    keySpot.position.set(6.4, 5.8, 7.6);
     const keyTarget = new THREE.Object3D();
-    keyTarget.position.set(0, 0.55, 0);
+    keyTarget.position.set(0, 0.65, 0);
     keySpot.target = keyTarget;
     this.showroomGroup.add(keySpot, keyTarget);
 
-    const rimBackLight = new THREE.DirectionalLight(0x93c5fd, 1.05);
-    rimBackLight.position.set(-6.5, 4.6, -7.2);
+    // Warm sunset orange rim light grazing car roof, rear fender, and side vents
+    const sunsetRim = new THREE.DirectionalLight(0xff8c42, 2.15);
+    sunsetRim.position.set(-7.5, 4.2, -6.5);
     const rimTarget = new THREE.Object3D();
     rimTarget.position.set(0, 0.55, 0);
-    rimBackLight.target = rimTarget;
-    this.showroomGroup.add(rimBackLight, rimTarget);
+    sunsetRim.target = rimTarget;
+    this.showroomGroup.add(sunsetRim, rimTarget);
 
-    const warmSideFill = new THREE.PointLight(0xfde68a, 2.2, 18, 2.0);
-    warmSideFill.position.set(7.2, 2.8, -3.5);
+    // Warm orange bounce pool from the glowing chevron sign onto the wet left floor
+    const chevronGlow = new THREE.PointLight(0xff8c32, 16, 16, 1.8);
+    chevronGlow.position.set(-4.8, 1.45, -2.8);
+    this.showroomGroup.add(chevronGlow);
+
+    // Subtle secondary warm fill on right flank separating tires/splitter from dusk floor
+    const warmSideFill = new THREE.PointLight(0xffb470, 3.8, 18, 2.0);
+    warmSideFill.position.set(6.8, 2.2, -3.2);
     this.showroomGroup.add(warmSideFill);
 
-    // Gentle elevated bounce light (no bright white hot-spot on the floor under the door)
-    const underBounce = new THREE.PointLight(0x93c5fd, 0.45, 14.0, 2.0);
-    underBounce.position.set(0, 0.95, 0.25);
-    this.showroomGroup.add(underBounce);
+    // Dramatic cool-blue headlight reflection splash on wet floor ahead of car nose
+    this.showroomHeadlightBounce = new THREE.PointLight(0x38bdf8, 12.5, 12.5, 1.8);
+    this.showroomHeadlightBounce.position.set(0, 0.42, 4.4);
+    this.showroomGroup.add(this.showroomHeadlightBounce);
 
-    // Subtle cool-slate wall wash lights so garage bays & pilasters stay crisply visible
-    const wallWashA = new THREE.PointLight(0x64748b, 14, 24, 1.8);
-    wallWashA.position.set(-7.5, 4.2, 6.0);
-    const wallWashB = new THREE.PointLight(0x64748b, 14, 24, 1.8);
-    wallWashB.position.set(7.5, 4.2, -6.5);
-    this.showroomGroup.add(wallWashA, wallWashB);
-
-    // Soft RectAreaLight overhead softbox on GPUs for clean elongated metallic reflections without roof hotspot
+    // Subtle overhead cool gantry fill for elongated metallic roof reflections
     if (!this.isSoftwareGl) {
-      const overheadSoftbox = new THREE.RectAreaLight(0xe2eefc, 1.32, 10.2, 2.8);
-      overheadSoftbox.position.set(0, gantryY - 0.25, 0);
+      const overheadSoftbox = new THREE.RectAreaLight(0xcfe4ff, 1.2, 9.6, 2.4);
+      overheadSoftbox.position.set(0, 6.2, 0.5);
       overheadSoftbox.lookAt(0, 0, 0);
       this.showroomGroup.add(overheadSoftbox);
     }
@@ -1215,42 +1369,35 @@ export class RacingEngine {
     this.scene.add(this.showroomGroup);
     this.showroomDisposables.push(
       floorTex,
-      wallTex,
+      floorRoughTex,
       floorGeo,
       floorMat,
-      wallGeo,
-      wallMat,
-      baseTrimGeo,
-      railGeo,
-      darkMetalMat,
-      brushedTrimMat,
-      ceilingGeo,
-      ceilingMat,
-      wallStripGeo,
-      pilasterGeo,
-      pilasterCapGeo,
-      neonBarGeo,
-      cyanNeonMat,
-      emeraldGoldNeonMat,
-      frameBeamLongGeo,
-      frameBeamCrossGeo,
-      hexFrameGeo,
-      hexEdgeGeo,
-      hexCenterGeo,
-      hexPanelMat,
-      ledStripGeo,
-      ledStripHousingGeo,
-      ledSoftboxMat,
-      plinthGeo,
-      plinthMat,
+      skyDomeTex,
+      panoramaGeo,
+      panoramaMat,
+      steelMat,
+      steelTrimMat,
+      darkConcreteMat,
+      parapetGeo,
+      columnGeo,
+      trussLongGeo,
+      trussCrossGeo,
+      braceGeo,
+      bayWallGeo,
+      bannerTex,
+      bannerGeo,
+      bannerMat,
+      chevTex,
+      chevGeo,
+      chevMat,
+      warmOrangeNeonMat,
+      coolBlueNeonMat,
+      stripGeo,
       innerSteelGeo,
       innerSteelMat,
       ledRingGeo,
       ledRingMat,
-      majorTickGeo,
-      minorTickGeo,
-      tickGoldMat,
-      rimGeo,
+      tickGeo,
       dustGeo,
       dustTex,
       dustMat
@@ -1258,13 +1405,14 @@ export class RacingEngine {
   }
 
   private applyGarageSceneState(active: boolean): void {
-    this.showroomGroup.visible = active && this.phase === 'menu';
-    this.track.group.visible = !active;
-    if (this.skyDome) this.skyDome.visible = !active;
-    this.effects.group.visible = !active;
-    this.skidRibbonMesh.visible = !active;
-    this.smokeMesh.visible = !active;
-    this.trafficGroup.visible = !active;
+    const showSunsetBay = this.phase === 'menu';
+    this.showroomGroup.visible = showSunsetBay;
+    this.track.group.visible = !showSunsetBay;
+    if (this.skyDome) this.skyDome.visible = !showSunsetBay;
+    this.effects.group.visible = !showSunsetBay;
+    this.skidRibbonMesh.visible = !showSunsetBay;
+    this.smokeMesh.visible = !showSunsetBay;
+    this.trafficGroup.visible = !showSunsetBay;
 
     const soloMode =
       this.track.isArena ||
@@ -1276,28 +1424,32 @@ export class RacingEngine {
       this.gameMode === 'traffic' ||
       this.gameMode === 'free_drive';
     this.racers.forEach((r, idx) => {
-      r.rig.root.visible = idx === 0 || (!active && !soloMode);
+      r.rig.root.visible = idx === 0 || (!showSunsetBay && !soloMode);
     });
 
-    if (active && this.phase === 'menu') {
-      this.scene.background = new THREE.Color(0x10151e);
-      this.scene.fog = new THREE.FogExp2(0x10151e, 0.011);
+    if (showSunsetBay) {
+      this.scene.background = new THREE.Color(0x181c2e);
+      this.scene.fog = new THREE.FogExp2(0x1d1f30, 0.0085);
       if (this.showroomEnvMap) {
         this.scene.environment = this.showroomEnvMap;
       }
-      this.scene.environmentIntensity = 0.72;
-      this.hemiLight.color.setHex(0x9fb2cc);
-      this.hemiLight.groundColor.setHex(0x222c3c);
-      this.hemiLight.intensity = 0.58;
+      this.scene.environmentIntensity = 0.92;
+      this.hemiLight.color.setHex(0xb8c8e8);
+      this.hemiLight.groundColor.setHex(0x281e2a);
+      this.hemiLight.intensity = 0.65;
       this.sunLight.intensity = 0.0;
       this.rimLight.intensity = 0.0;
-      this.renderer.toneMappingExposure = 1.05;
+      this.renderer.toneMappingExposure = 1.08;
       if (this.bloomPass) {
-        this.bloomPass.threshold = 1.12;
-        this.bloomPass.strength = 0.24;
-        this.bloomPass.radius = 0.26;
+        this.bloomPass.threshold = 1.08;
+        this.bloomPass.strength = 0.28;
+        this.bloomPass.radius = 0.30;
       }
+      // Keep dramatic cool-blue headlights ON in Homepage & Garage showcase
+      this.racers[0]?.rig.setNightMode(true);
     } else {
+      this.racers[0]?.rig.setNightMode(this.timeOfDay === 'night');
+      void active;
       const lvl = LEVELS[this.currentLevelId].config;
       const isArena = lvl.theme === 'arena';
       const skyPal = this.getGoldenHourPalette(lvl.theme);
@@ -1338,12 +1490,12 @@ export class RacingEngine {
   }
 
   private handleGaragePointerDown = (e: PointerEvent): void => {
-    if (this.phase === 'menu' && this.garagePreviewActive) {
+    if (this.phase === 'menu') {
       if (this.garageDragPointerId !== null) return;
       this.garageDragPointerId = e.pointerId;
       this.garageLastPointerX = e.clientX;
       this.garageLastPointerY = e.clientY;
-      this.garageAutoSpinPausedUntil = performance.now() + 3400;
+      this.garageAutoSpinPausedUntil = performance.now() + 4000;
       return;
     }
     if (this.cameraMode === 'orbit' && this.phase === 'racing') {
@@ -1369,7 +1521,7 @@ export class RacingEngine {
       return;
     }
     if (this.garageDragPointerId !== e.pointerId) return;
-    if (this.phase !== 'menu' || !this.garagePreviewActive) {
+    if (this.phase !== 'menu') {
       this.garageDragPointerId = null;
       return;
     }
@@ -1378,9 +1530,9 @@ export class RacingEngine {
     this.garageLastPointerX = e.clientX;
     this.garageLastPointerY = e.clientY;
 
-    this.garageTargetYaw -= dx * 0.0095;
-    this.garageTargetPitch = THREE.MathUtils.clamp(this.garageTargetPitch + dy * 0.0055, 0.07, 1.38);
-    this.garageAutoSpinPausedUntil = performance.now() + 3400;
+    this.garageTargetYaw -= dx * 0.0085;
+    this.garageTargetPitch = THREE.MathUtils.clamp(this.garageTargetPitch + dy * 0.005, 0.06, 0.72);
+    this.garageAutoSpinPausedUntil = performance.now() + 4000;
   };
 
   private handleGaragePointerUp = (e: PointerEvent): void => {
@@ -1756,9 +1908,33 @@ export class RacingEngine {
     this.controlLayout = layout === 'advanced' ? 'advanced' : 'casual';
   }
 
+  public setShowroomMode(mode: 'home' | 'garage' | 'modes'): void {
+    this.menuShowroomMode = mode;
+    const isPortrait = this.camera.aspect < 1.15;
+    if (mode === 'home') {
+      // Hero front-3/4 angle positioned slightly left-of-center overlooking the sunset skyline
+      this.garageTargetYaw = 0.52;
+      this.garageTargetPitch = 0.13;
+      this.garageTargetDist = isPortrait ? 6.9 : 5.95;
+      this.garageTargetLookY = isPortrait ? 0.42 : 0.62;
+      this.garageTargetLookRight = isPortrait ? 0 : 1.05;
+      this.garageAutoSpinPausedUntil = 0;
+    } else if (mode === 'modes') {
+      this.garageTargetYaw = 0.72;
+      this.garageTargetPitch = 0.19;
+      this.garageTargetDist = isPortrait ? 7.9 : 7.4;
+      this.garageTargetLookY = 0.7;
+      this.garageTargetLookRight = 0;
+    } else {
+      this.setGarageFocus('hero');
+    }
+    this.applyGarageSceneState(mode === 'garage');
+  }
+
   public setGaragePreview(active: boolean): void {
     const changed = this.garagePreviewActive !== active;
     this.garagePreviewActive = active;
+    this.menuShowroomMode = active ? 'garage' : 'home';
     this.applyGarageSceneState(active);
 
     if (active && changed) {
@@ -1771,10 +1947,12 @@ export class RacingEngine {
       }
     } else if (!active && changed) {
       this.garageDragPointerId = null;
-      const player = this.racers[0];
-      if (player) {
-        player.rig.root.position.y = player.y;
-      }
+      const isPortrait = this.camera.aspect < 1.15;
+      this.garageTargetYaw = 0.52;
+      this.garageTargetPitch = 0.13;
+      this.garageTargetDist = isPortrait ? 6.9 : 5.95;
+      this.garageTargetLookY = isPortrait ? 0.42 : 0.62;
+      this.garageTargetLookRight = isPortrait ? 0 : 1.05;
     }
   }
 
@@ -1916,8 +2094,69 @@ export class RacingEngine {
       const { total } = this.driftScorer.finalizeWithCleanBonus();
       this.racers[0].driftScore = total;
     }
-    this.racers[0].finishTimeMs = this.raceElapsedMs;
-    this.audio.playBeep(true);
+    const player = this.racers[0];
+    player.finishTimeMs = this.raceElapsedMs;
+
+    const soloMode =
+      this.track.isArena ||
+      this.track.isAdventure ||
+      this.gameMode === 'time_trial' ||
+      this.gameMode === 'drift' ||
+      this.gameMode === 'adventure' ||
+      this.gameMode === 'trick' ||
+      this.gameMode === 'traffic' ||
+      this.gameMode === 'free_drive';
+    const tier: 'victory' | 'podium' | 'finish' = soloMode
+      ? this.gameMode === 'drift' && player.driftScore < 1500
+        ? 'podium'
+        : 'victory'
+      : player.rank === 1
+        ? 'victory'
+        : player.rank <= 3
+          ? 'podium'
+          : 'finish';
+
+    this.celebrationActive = true;
+    this.celebrationTimer = 0;
+    this.celebrationBurstTimer = 0;
+    this.celebrationYaw = player.heading + 0.52;
+    this.celebrationGoldHeavy = tier === 'victory';
+    this.audio.playFinishFanfare(tier);
+
+    // Immediate finish-line confetti cannons & aerial fireworks flanking the car
+    const rightX = Math.cos(player.heading);
+    const rightZ = -Math.sin(player.heading);
+    const fwdX = Math.sin(player.heading);
+    const fwdZ = Math.cos(player.heading);
+    this.effects.spawnCelebrationConfetti(
+      player.x + rightX * 3.4,
+      player.y + 0.8,
+      player.z + rightZ * 3.4,
+      46,
+      this.celebrationGoldHeavy
+    );
+    this.effects.spawnCelebrationConfetti(
+      player.x - rightX * 3.4,
+      player.y + 0.8,
+      player.z - rightZ * 3.4,
+      46,
+      this.celebrationGoldHeavy
+    );
+    this.effects.spawnFireworkBurst(
+      player.x + fwdX * 9 + rightX * 5.5,
+      player.y + 6.5,
+      player.z + fwdZ * 9 + rightZ * 5.5,
+      0xffbe0b,
+      26
+    );
+    this.effects.spawnFireworkBurst(
+      player.x + fwdX * 9 - rightX * 5.5,
+      player.y + 7.2,
+      player.z + fwdZ * 9 - rightZ * 5.5,
+      tier === 'victory' ? 0x00b8d9 : 0xf0f2f5,
+      24
+    );
+
     this.emitHudSnapshot();
   }
 
@@ -2707,6 +2946,11 @@ export class RacingEngine {
     this.reviveUsed = false;
     this.showReviveCard = false;
     this.finishLocked = false;
+    this.celebrationActive = false;
+    this.celebrationTimer = 0;
+    this.celebrationBurstTimer = 0;
+    this.celebrationGoldHeavy = false;
+    this.effects.clearCelebration();
     this.driftScorer.reset();
     this.driftSnap = {
       slipDeg: 0,
@@ -2972,90 +3216,108 @@ export class RacingEngine {
     }
 
     if (this.phase === 'menu') {
-      if (this.garagePreviewActive) {
-        this.showroomGroup.visible = true;
-        this.showroomGroup.position.set(player.x, player.y + 0.16, player.z);
-        this.showroomGroup.rotation.y = player.heading;
-        player.rig.root.position.set(player.x, player.y + 0.16, player.z);
-        player.rig.root.rotation.order = 'YXZ';
-        player.rig.root.rotation.y = player.heading;
-        player.rig.bodyGroup.rotation.set(0, 0, 0);
-        player.rig.bodyGroup.position.y = 0;
-        player.rig.updateShowcasePop?.(dt);
-
-        if (this.showroomGlowMat) {
-          this.showroomGlowMat.emissiveIntensity = 1.25 + Math.sin(this.stuntElapsed * 2.2) * 0.14;
+      // Keep the live 3D sunset industrial garage visible across Home, Play Modes & Garage
+      this.showroomGroup.visible = true;
+      this.showroomGroup.position.set(player.x, player.y + 0.16, player.z);
+      this.showroomGroup.rotation.y = player.heading;
+      player.rig.root.position.set(player.x, player.y + 0.16, player.z);
+      player.rig.root.rotation.order = 'YXZ';
+      player.rig.root.rotation.y = player.heading;
+      player.rig.bodyGroup.rotation.set(0, 0, 0);
+      // Seat tires flush on turntable plinth (local y = 0, vs road asphalt +0.022)
+      player.rig.bodyGroup.position.y = -0.022;
+      if (player.rig.wheelMounts && player.rig.wheelBaseYs) {
+        for (let i = 0; i < player.rig.wheelMounts.length; i++) {
+          player.rig.wheelMounts[i].position.y = player.rig.wheelBaseYs[i];
         }
-        if (this.showroomAccentMat) {
-          this.showroomAccentMat.emissiveIntensity = 1.08 + Math.cos(this.stuntElapsed * 1.9) * 0.12;
-        }
-        this.showroomTurntableSpinner.rotation.y += dt * 0.20;
-        if (this.showroomDustPoints) {
-          this.showroomDustPoints.rotation.y += dt * 0.04;
-          this.showroomDustPoints.position.y = Math.sin(this.stuntElapsed * 0.45) * 0.12;
-        }
-        if (player.rig.underglowMesh && player.rig.underglowMat && player.rig.hasUnderglow?.()) {
-          player.rig.underglowMesh.position.y = 0.016;
-          player.rig.underglowMat.opacity = 0.48 + Math.sin(this.stuntElapsed * 2.6) * 0.05;
-        }
-
-        // Gentle automatic turntable rotation pauses cleanly during drag or part focus
-        const nowMs = performance.now();
-        if (this.garageDragPointerId === null && nowMs > this.garageAutoSpinPausedUntil) {
-          this.garageTargetYaw += dt * 0.20;
-        }
-
-        this.garageTargetDist = THREE.MathUtils.clamp(this.garageTargetDist, 3.0, 9.2);
-        this.garageTargetPitch = THREE.MathUtils.clamp(this.garageTargetPitch, 0.07, 0.68);
-
-        const isPortrait = this.camera.aspect < 1.15;
-        const desiredRightOffset = isPortrait ? 0 : this.garageTargetLookRight;
-        this.garageOrbitYaw = THREE.MathUtils.damp(this.garageOrbitYaw, this.garageTargetYaw, 6.5, dt);
-        this.garageOrbitPitch = THREE.MathUtils.damp(this.garageOrbitPitch, this.garageTargetPitch, 6.5, dt);
-        this.garageOrbitDist = THREE.MathUtils.clamp(
-          THREE.MathUtils.damp(this.garageOrbitDist, this.garageTargetDist, 6.0, dt),
-          3.0,
-          9.2
-        );
-        this.garageCurLookY = THREE.MathUtils.damp(this.garageCurLookY, this.garageTargetLookY, 6.0, dt);
-        this.garageCurLookRight = THREE.MathUtils.damp(this.garageCurLookRight, desiredRightOffset, 6.0, dt);
-
-        const worldYaw = player.heading + this.garageOrbitYaw;
-        const cosP = Math.cos(this.garageOrbitPitch);
-        const sinP = Math.sin(this.garageOrbitPitch);
-        const camX = player.x + Math.sin(worldYaw) * cosP * this.garageOrbitDist;
-        const camY = player.y + 0.16 + THREE.MathUtils.clamp(0.70 + sinP * this.garageOrbitDist, 0.52, 6.2);
-        const camZ = player.z + Math.cos(worldYaw) * cosP * this.garageOrbitDist;
-
-        // Compute screen-right vector so the car sits centered inside the unobstructed 70% area
-        const lookBaseX = player.x;
-        const lookBaseY = player.y + 0.16 + this.garageCurLookY;
-        const lookBaseZ = player.z;
-        const toCamX = camX - lookBaseX;
-        const toCamZ = camZ - lookBaseZ;
-        const lenXZ = Math.max(0.001, Math.hypot(toCamX, toCamZ));
-        const rightX = toCamZ / lenXZ;
-        const rightZ = -toCamX / lenXZ;
-
-        this.camera.position.set(camX + rightX * this.garageCurLookRight * 0.55, camY, camZ + rightZ * this.garageCurLookRight * 0.55);
-        this.camera.lookAt(
-          lookBaseX + rightX * this.garageCurLookRight,
-          lookBaseY,
-          lookBaseZ + rightZ * this.garageCurLookRight
-        );
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 44, 6.0, dt);
-        this.camera.updateProjectionMatrix();
-      } else {
-        this.showroomGroup.visible = false;
-        this.menuOrbitAngle += dt * 0.28;
-        this.menuOrbitRadius = THREE.MathUtils.damp(this.menuOrbitRadius, 9.5, 5, dt);
-        const targetX = player.x + Math.sin(this.menuOrbitAngle) * this.menuOrbitRadius;
-        const targetZ = player.z + Math.cos(this.menuOrbitAngle) * this.menuOrbitRadius;
-        this.camera.position.set(targetX, player.y + 3.2, targetZ);
-        this.camera.lookAt(player.x, player.y + 0.78, player.z);
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 56, 6.0, dt);
-        this.camera.updateProjectionMatrix();
       }
+      player.rig.updateShowcasePop?.(dt);
+      if (player.rig.exteriorWheel) {
+        player.rig.exteriorWheel.rotation.z = Math.sin(this.stuntElapsed * 0.9) * 0.06;
+      }
+      player.rig.driver?.update({
+        steerAngle: 0,
+        longitudinalG: 0,
+        lateralG: 0,
+        driftFactor: 0,
+        elapsedSec: this.stuntElapsed,
+        dt,
+        isShowroom: true,
+      });
+
+      if (this.showroomGlowMat) {
+        this.showroomGlowMat.emissiveIntensity = 1.15 + Math.sin(this.stuntElapsed * 2.1) * 0.16;
+      }
+      if (this.showroomAccentMat) {
+        this.showroomAccentMat.emissiveIntensity = 1.48 + Math.cos(this.stuntElapsed * 1.8) * 0.14;
+      }
+      if (this.showroomHeadlightBounce) {
+        this.showroomHeadlightBounce.intensity = 9.0 + Math.sin(this.stuntElapsed * 1.5) * 0.8;
+      }
+      this.showroomTurntableSpinner.rotation.y += dt * (this.menuShowroomMode === 'garage' ? 0.18 : 0.04);
+      if (this.showroomDustPoints) {
+        this.showroomDustPoints.rotation.y += dt * 0.035;
+        this.showroomDustPoints.position.y = Math.sin(this.stuntElapsed * 0.45) * 0.12;
+      }
+      if (player.rig.underglowMesh && player.rig.underglowMat && player.rig.hasUnderglow?.()) {
+        player.rig.underglowMesh.position.y = 0.016;
+        player.rig.underglowMat.opacity = 0.48 + Math.sin(this.stuntElapsed * 2.6) * 0.05;
+      }
+
+      // Gentle breathing sway on Homepage vs smooth auto-spin in Garage
+      const nowMs = performance.now();
+      if (this.garageDragPointerId === null && nowMs > this.garageAutoSpinPausedUntil) {
+        if (this.menuShowroomMode === 'garage') {
+          this.garageTargetYaw += dt * 0.18;
+        } else if (this.menuShowroomMode === 'home') {
+          const idleYaw = 0.52 + Math.sin(this.stuntElapsed * 0.24) * 0.11;
+          this.garageTargetYaw = THREE.MathUtils.damp(this.garageTargetYaw, idleYaw, 0.9, dt);
+        }
+      }
+
+      this.garageTargetDist = THREE.MathUtils.clamp(this.garageTargetDist, 3.0, 9.2);
+      this.garageTargetPitch = THREE.MathUtils.clamp(this.garageTargetPitch, 0.06, 0.68);
+
+      const isPortrait = this.camera.aspect < 1.15;
+      const desiredRightOffset = isPortrait ? 0 : this.garageTargetLookRight;
+      this.garageOrbitYaw = THREE.MathUtils.damp(this.garageOrbitYaw, this.garageTargetYaw, 6.2, dt);
+      this.garageOrbitPitch = THREE.MathUtils.damp(this.garageOrbitPitch, this.garageTargetPitch, 6.2, dt);
+      this.garageOrbitDist = THREE.MathUtils.clamp(
+        THREE.MathUtils.damp(this.garageOrbitDist, this.garageTargetDist, 5.8, dt),
+        3.0,
+        9.2
+      );
+      this.garageCurLookY = THREE.MathUtils.damp(this.garageCurLookY, this.garageTargetLookY, 5.8, dt);
+      this.garageCurLookRight = THREE.MathUtils.damp(this.garageCurLookRight, desiredRightOffset, 5.8, dt);
+
+      const worldYaw = player.heading + this.garageOrbitYaw;
+      const cosP = Math.cos(this.garageOrbitPitch);
+      const sinP = Math.sin(this.garageOrbitPitch);
+      const camX = player.x + Math.sin(worldYaw) * cosP * this.garageOrbitDist;
+      const camY = player.y + 0.16 + THREE.MathUtils.clamp(0.68 + sinP * this.garageOrbitDist, 0.48, 6.2);
+      const camZ = player.z + Math.cos(worldYaw) * cosP * this.garageOrbitDist;
+
+      const lookBaseX = player.x;
+      const lookBaseY = player.y + 0.16 + this.garageCurLookY;
+      const lookBaseZ = player.z;
+      const toCamX = camX - lookBaseX;
+      const toCamZ = camZ - lookBaseZ;
+      const lenXZ = Math.max(0.001, Math.hypot(toCamX, toCamZ));
+      const rightX = toCamZ / lenXZ;
+      const rightZ = -toCamX / lenXZ;
+
+      this.camera.position.set(
+        camX + rightX * this.garageCurLookRight * 0.55,
+        camY,
+        camZ + rightZ * this.garageCurLookRight * 0.55
+      );
+      this.camera.lookAt(
+        lookBaseX + rightX * this.garageCurLookRight,
+        lookBaseY,
+        lookBaseZ + rightZ * this.garageCurLookRight
+      );
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.menuShowroomMode === 'home' ? 42 : 44, 5.8, dt);
+      this.camera.updateProjectionMatrix();
 
       this.sunLight.position.set(
         player.x + this.sunDirection.x * 110,
@@ -3110,7 +3372,7 @@ export class RacingEngine {
     if (this.phase === 'racing') {
       const accelForce = -92 * this.suspY - 13.5 * this.suspVy;
       this.suspVy += accelForce * simDt;
-      this.suspY = THREE.MathUtils.clamp(this.suspY + this.suspVy * simDt, -0.14, 0.09);
+      this.suspY = THREE.MathUtils.clamp(this.suspY + this.suspVy * simDt, -0.085, 0.08);
     }
 
     if (this.phase === 'racing') {
@@ -3200,6 +3462,71 @@ export class RacingEngine {
       this.gameMode === 'trick' ||
       this.gameMode === 'traffic' ||
       this.gameMode === 'free_drive';
+
+    // Celebratory post-finish bursts & smooth coast to a stop
+    if (this.phase === 'finished' && this.celebrationActive) {
+      this.celebrationTimer += dt;
+      this.celebrationBurstTimer += dt;
+      this.celebrationYaw = normalizeAngle(this.celebrationYaw + dt * 0.36);
+
+      if (this.celebrationTimer <= 8.5 && this.celebrationBurstTimer >= 0.85) {
+        this.celebrationBurstTimer = 0;
+        const angle = this.celebrationYaw + (Math.random() - 0.5) * 1.4;
+        const radius = 5.5 + Math.random() * 5.0;
+        const bx = player.x + Math.sin(angle) * radius;
+        const bz = player.z + Math.cos(angle) * radius;
+        const colors = this.celebrationGoldHeavy
+          ? [0xffbe0b, 0xffd147, 0x00b8d9, 0xf0f2f5]
+          : [0x00b8d9, 0xf0f2f5, 0x22c55e, 0xffbe0b];
+        const col = colors[Math.floor(Math.random() * colors.length)];
+        this.effects.spawnFireworkBurst(bx, player.y + 5.2 + Math.random() * 3.8, bz, col, 22);
+        this.effects.spawnCelebrationConfetti(
+          player.x + (Math.random() - 0.5) * 5.5,
+          player.y + 1.0,
+          player.z + (Math.random() - 0.5) * 5.5,
+          30,
+          this.celebrationGoldHeavy
+        );
+      }
+
+      // Smooth celebratory roll-out deceleration on finish straight
+      if (Math.abs(player.speed) > 0.25 && !player.isAirborne) {
+        player.speed = THREE.MathUtils.damp(player.speed, 0, 1.5, dt);
+        player.isBoosting = this.celebrationTimer < 0.7;
+        player.isDrifting = false;
+        const nextX = player.x + Math.sin(player.heading) * player.speed * dt;
+        const nextZ = player.z + Math.cos(player.heading) * player.speed * dt;
+        if (!this.track.isArena && !this.track.isAdventure) {
+          const info = this.track.getTrackInfoAt(nextX, nextZ, player.sampleIdx);
+          if (Math.abs(info.signedOffset) < this.track.roadHalfWidth - 1.2) {
+            player.x = nextX;
+            player.z = nextZ;
+            player.y = info.surfaceY;
+            player.sampleIdx = info.sampleIdx;
+          } else {
+            player.speed *= 0.85;
+          }
+        } else {
+          player.x = nextX;
+          player.z = nextZ;
+        }
+      } else {
+        player.isBoosting = false;
+      }
+      // Subtle celebratory exhaust flame/smoke pop on first second
+      if (this.celebrationTimer < 0.9 && Math.random() < dt * 8) {
+        const backX = -Math.sin(player.heading);
+        const backZ = -Math.cos(player.heading);
+        this.effects.spawnExhaustSmoke(
+          player.x + backX * 2.1,
+          player.y + 0.42,
+          player.z + backZ * 2.1,
+          0,
+          0,
+          true
+        );
+      }
+    }
 
     // Fixed-timestep physics accumulator (120Hz) for deterministic, frame-rate-independent handling & jumps
     const FIXED_DT = 1 / 120;
@@ -3472,6 +3799,7 @@ export class RacingEngine {
         const impactSpeed = Math.abs(r.speed);
         r.speed *= 0.72;
         this.cameraShake = Math.max(this.cameraShake, impactSpeed > 26 ? 0.55 : 0.35);
+        r.rig.driver?.triggerImpact(Math.min(1.4, impactSpeed / 26));
         if (impactSpeed > 26) {
           this.hitStopTimer = 0.042;
           this.suspVy -= 1.8;
@@ -3761,6 +4089,7 @@ export class RacingEngine {
           if (this.foundryTruckHitCooldown <= 0) {
             this.foundryTruckHitCooldown = 0.28;
             this.cameraShake = Math.max(this.cameraShake, 0.28);
+            r.rig.driver?.triggerImpact(0.85);
             this.effects.spawnCrashSparks(r.x, r.y + 0.4, r.z, 10);
             this.audio.playImpact();
           }
@@ -3923,6 +4252,7 @@ export class RacingEngine {
         if (landedAirTime >= 0.25) {
           const burstIntensity = Math.min(1.6, 0.55 + landedAirTime * 0.45);
           this.suspVy -= Math.min(4.2, 1.4 + impactVy * 0.14);
+          r.rig.driver?.triggerImpact(Math.min(1.3, impactVy / 22));
           this.effects.spawnLandingBurst(r.x, r.y, r.z, burstIntensity);
           this.cameraShake = Math.max(this.cameraShake, Math.min(0.42, landedAirTime * 0.18));
         }
@@ -4581,6 +4911,7 @@ export class RacingEngine {
           b.speed *= 0.96;
           if (a.config.isPlayer || b.config.isPlayer) {
             this.cameraShake = Math.max(this.cameraShake, 0.28);
+            (a.config.isPlayer ? a : b).rig.driver?.triggerImpact(0.55);
             if (this.raceElapsedMs - this.lastBumpSoundMs >= 250 || this.raceElapsedMs < this.lastBumpSoundMs) {
               this.lastBumpSoundMs = this.raceElapsedMs;
               this.audio.playImpact();
@@ -4662,10 +4993,10 @@ export class RacingEngine {
     if (rig.shadowPlane && rig.shadowMat) {
       if (r.config.isPlayer && r.isAirborne) {
         const airH = Math.max(0, r.y - this.playerGroundY);
-        rig.shadowPlane.position.y = Math.max(-28, this.playerGroundY - r.y) + 0.04;
+        rig.shadowPlane.position.y = Math.max(-28, this.playerGroundY - r.y) + 0.032;
         rig.shadowMat.opacity = THREE.MathUtils.clamp(0.78 - airH * 0.075, 0.14, 0.78);
       } else {
-        rig.shadowPlane.position.y = 0.036;
+        rig.shadowPlane.position.y = 0.028;
         rig.shadowMat.opacity = 0.78;
       }
     }
@@ -4673,11 +5004,38 @@ export class RacingEngine {
       const baseGlowOp = this.timeOfDay === 'night' ? 0.85 : 0.62;
       if (r.config.isPlayer && r.isAirborne) {
         const airH = Math.max(0, r.y - this.playerGroundY);
-        rig.underglowMesh.position.y = Math.max(-28, this.playerGroundY - r.y) + 0.048;
+        rig.underglowMesh.position.y = Math.max(-28, this.playerGroundY - r.y) + 0.038;
         rig.underglowMat.opacity = THREE.MathUtils.clamp(baseGlowOp - airH * 0.08, 0.08, baseGlowOp);
       } else {
-        rig.underglowMesh.position.y = 0.044;
+        rig.underglowMesh.position.y = 0.032;
         rig.underglowMat.opacity = baseGlowOp;
+      }
+    }
+
+    // Keep all 4 tires locked flush on the road/platform while the chassis rolls, dives & compresses
+    if (rig.wheelMounts && rig.wheelBaseYs) {
+      if (r.isAirborne) {
+        for (let i = 0; i < rig.wheelMounts.length; i++) {
+          rig.wheelMounts[i].position.y = rig.wheelBaseYs[i];
+        }
+      } else {
+        const sinRoll = Math.sin(r.rollTilt);
+        const relPitchDive = THREE.MathUtils.clamp(r.pitchTilt, -0.08, 0.08);
+        const sinDive = Math.sin(relPitchDive);
+        let maxLiftNeeded = 0;
+        for (let i = 0; i < rig.wheelMounts.length; i++) {
+          const m = rig.wheelMounts[i];
+          const baseY = rig.wheelBaseYs[i];
+          // Rotation about +Z adds +x*sin(roll) to Y; rotation about +X adds -z*sin(pitch) to Y
+          const localCornerDelta = suspOffset + m.position.x * sinRoll - m.position.z * sinDive;
+          const counterY = THREE.MathUtils.clamp(-localCornerDelta, -0.065, 0.095);
+          m.position.y = baseY + counterY;
+          const remainingSink = -(localCornerDelta + counterY);
+          if (remainingSink > maxLiftNeeded) maxLiftNeeded = remainingSink;
+        }
+        if (maxLiftNeeded > 0) {
+          rig.bodyGroup.position.y += maxLiftNeeded;
+        }
       }
     }
 
@@ -4707,6 +5065,43 @@ export class RacingEngine {
         const pulse = 0.28 + Math.random() * 0.2;
         sprite.scale.set(pulse * 1.1, pulse * 0.9, 1);
       }
+    }
+
+    // Sync exterior steering wheel & realistic rigged driver IK / body motion
+    const steerClamped = THREE.MathUtils.clamp(r.steerAngle, -0.85, 0.85);
+    if (rig.exteriorWheel) {
+      rig.exteriorWheel.rotation.z = -steerClamped * 0.95;
+    }
+    if (rig.driver && !r.config.isPlayer) {
+      rig.driver.update({
+        steerAngle: r.steerAngle,
+        longitudinalG: THREE.MathUtils.clamp(-r.pitchTilt * 10, -1, 1),
+        lateralG: THREE.MathUtils.clamp(r.rollTilt * 10, -1, 1),
+        driftFactor: 0,
+        elapsedSec: this.stuntElapsed,
+        dt,
+      });
+    } else if (rig.driver && r.config.isPlayer) {
+      const longG = r.isBoosting
+        ? 1
+        : this.input.brake && r.speed > 3
+          ? -0.95
+          : this.input.accelerate
+            ? 0.55
+            : 0;
+      const latG = THREE.MathUtils.clamp(
+        r.steerAngle * Math.min(1, Math.abs(r.speed) / 28) * (r.isDrifting ? 1.1 : 0.75),
+        -1,
+        1
+      );
+      rig.driver.update({
+        steerAngle: r.steerAngle,
+        longitudinalG: longG,
+        lateralG: latG,
+        driftFactor: r.isDrifting ? 1 : 0,
+        elapsedSec: this.stuntElapsed,
+        dt,
+      });
     }
 
     // Cockpit interior steering wheel & crisp colored digital dash (with live RPM bar)
@@ -4765,6 +5160,29 @@ export class RacingEngine {
     const shakeY =
       (totalShake > 0 ? (Math.random() - 0.5) * totalShake : 0) +
       Math.cos(shakeTime * 1.17) * this.nitroShake * 0.7 * shakeScale;
+
+    // Heroic celebratory orbit camera after crossing the finish line
+    if (this.phase === 'finished') {
+      const orbitDist = 6.2 + Math.min(1.5, this.celebrationTimer * 0.22);
+      const orbitHeight = 2.05 + Math.sin(this.celebrationTimer * 0.7) * 0.22;
+      _vec3A.set(
+        player.x + Math.sin(this.celebrationYaw) * orbitDist,
+        player.y + orbitHeight,
+        player.z + Math.cos(this.celebrationYaw) * orbitDist
+      );
+      if (this.track.isArena) {
+        _vec3A.x = THREE.MathUtils.clamp(_vec3A.x, -FOUNDRY_YARD_HALF_X + 1.6, FOUNDRY_YARD_HALF_X - 1.6);
+        _vec3A.z = THREE.MathUtils.clamp(_vec3A.z, -FOUNDRY_YARD_HALF_Z + 1.6, FOUNDRY_YARD_HALF_Z - 1.6);
+      }
+      this.cameraPos.lerp(_vec3A, 1 - Math.exp(-3.6 * dt));
+      this.camera.position.copy(this.cameraPos);
+      this.cameraLookAt.lerp(
+        _vec3C.set(player.x, player.y + 0.95, player.z),
+        1 - Math.exp(-5.0 * dt)
+      );
+      this.camera.lookAt(this.cameraLookAt);
+      return;
+    }
 
     if (this.cameraMode === 'hood' || this.cameraMode === 'cockpit') {
       // Low crisp hood / bumper speed camera with unobstructed road view
