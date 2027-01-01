@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import playgamaBridge from '@playgama/bridge/vite';
@@ -19,6 +19,9 @@ export default defineConfig(() => {
         name: 'copy-runtime-license-notices',
         apply: 'build',
         closeBundle(): void {
+          // AI Studio stores reference screenshots and abandoned source snippets here.
+          // They are not runtime assets and must not bloat the Playgama package.
+          rmSync(path.resolve(projectDir, 'dist', 'assets', 'aistudio'), { recursive: true, force: true });
           const licenseDir = path.resolve(projectDir, 'dist', 'LICENSES');
           const licenses = [
             ['@playgama/bridge/LICENSE', 'Playgama-Bridge-LGPL-3.0.txt'],

@@ -105,7 +105,8 @@ import modeRacingImg from '../assets/images/mode_card_racing_1798818510767.jpg';
 import modeStuntImg from '../assets/images/mode_card_stunt_1798818510021.jpg';
 import modeTrafficImg from '../assets/images/mode_card_traffic_1798818511433.jpg';
 import modePursuitImg from '../assets/images/mode_card_pursuit_1798818511835.jpg';
-import homeSunsetBg from '../assets/images/loading_sunset_city_1798818511819.jpg';
+import { Warehouse } from 'lucide-react';
+import homeSunsetBg from '../assets/images/sunset_gt_home.webp';
 
 type MenuTab = 'home' | 'modes' | 'tracks' | 'garage';
 type PlayModeCardId = 'racing' | 'stunt' | 'traffic' | 'pursuit';
@@ -505,35 +506,23 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     onShowroomMode?.(next === 'garage' ? 'garage' : next === 'modes' || next === 'tracks' ? 'modes' : 'home');
   };
 
+  // Mode selection is a setup step, never a race launch. Preserve a compatible
+  // unlocked map and let the player explicitly start from the track screen.
   const handleLaunchModeCard = () => {
-    const lapsForDifficulty: LapCountOption =
-      selectedDifficulty === 'extreme' ? 5 : selectedDifficulty === 'expert' ? 3 : selectedDifficulty === 'pro' ? 3 : 1;
-    if (selectedModeCard === 'racing') {
-      onSetTotalLaps?.(lapsForDifficulty);
-      onSetGameMode('race');
-      const raceLvl =
-        selectedDifficulty === 'extreme' && saveData.unlockedLevels.includes(3)
-          ? 3
-          : selectedDifficulty === 'expert' && saveData.unlockedLevels.includes(2)
-            ? 2
-            : 1;
-      onSelectLevel(raceLvl as LevelId, 'race');
-      onStartRace();
-    } else if (selectedModeCard === 'stunt') {
-      onSelectLevel(4, 'trick');
-      onStartRace();
-    } else if (selectedModeCard === 'traffic') {
-      onSetTimeOfDay('day');
-      onSetGameMode('traffic');
-      onSelectLevel(1, 'traffic');
-      onStartRace();
-    } else if (selectedModeCard === 'pursuit' && playerLevel.isPursuitUnlocked) {
-      // Pursuit Mode operates as a high-intensity night traffic chase challenge
-      onSetTimeOfDay('night');
-      onSetGameMode('traffic');
-      onSelectLevel(saveData.unlockedLevels.includes(6) ? 6 : 1, 'traffic');
-      onStartRace();
+    if (selectedModeCard === 'pursuit' && !playerLevel.isPursuitUnlocked) return;
+    const mode: GameMode = selectedModeCard === 'racing' ? 'race' : selectedModeCard === 'stunt' ? 'trick' : 'traffic';
+    if (mode === 'race') {
+      onSetTotalLaps?.(selectedDifficulty === 'extreme' ? 5 : selectedDifficulty === 'rookie' ? 1 : 3);
     }
+    if (selectedModeCard === 'traffic' || selectedModeCard === 'pursuit') {
+      onSetTimeOfDay(selectedModeCard === 'pursuit' ? 'night' : 'day');
+    }
+    onSetGameMode(mode);
+    const available = getLevelsForMode(mode).filter((level) => saveData.unlockedLevels.includes(level.id));
+    const preferred = mode === 'trick' ? 4 : mode === 'traffic' && selectedModeCard === 'pursuit' ? 6 : 1;
+    const target = available.find((level) => level.id === preferred) ?? available[0];
+    if (target) onSelectLevel(target.id, mode);
+    switchMenuTab('tracks');
   };
 
   const handleLaunchDriftEvent = () => {
@@ -1746,282 +1735,49 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           Single currency ONLY: Cash (saveData.coins)
          ===================================================================== */}
       {telemetry.phase === 'menu' && menuTab === 'home' && (
-        <div className="pointer-events-auto fixed inset-0 z-10 overflow-hidden bg-[#080B10] flex flex-col justify-between p-4 sm:p-6 md:p-7">
-          {/* Clean UI-free photorealistic sunset city rooftop sports car background */}
-          <img
-            src={homeSunsetBg}
-            alt=""
-            aria-hidden="true"
-            className="vdp-load-bg pointer-events-none fixed inset-0 w-full h-full object-cover object-center select-none -z-20"
-            draggable={false}
-          />
-
-          {/* Warm sunset amber + cool indigo atmospheric grade matching reference */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-0 -z-10"
-            style={{
-              background:
-                'radial-gradient(ellipse 60% 50% at 18% 40%, rgba(255,120,24,0.18) 0%, transparent 70%), radial-gradient(ellipse 50% 45% at 42% 76%, rgba(56,189,248,0.14) 0%, transparent 70%), linear-gradient(180deg, rgba(8,10,18,0.52) 0%, rgba(8,10,18,0.08) 38%, rgba(8,10,18,0.18) 72%, rgba(8,10,18,0.62) 100%)',
-            }}
-          />
-
-          {/* Glowing neon orange double-chevron arrows anchored on the left steel gantry */}
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 220 96"
-            className="vdp-chevron-glow pointer-events-none fixed hidden sm:block left-[7.5%] top-[33%] w-[14vw] max-w-[205px] -z-10 opacity-90"
-          >
-            <defs>
-              <linearGradient id="vdpChevGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#ff7300" />
-                <stop offset="55%" stopColor="#ffb703" />
-                <stop offset="100%" stopColor="#ffe680" />
-              </linearGradient>
-            </defs>
-            <polygon points="8,8 46,8 84,48 46,88 8,88 46,48" fill="none" stroke="url(#vdpChevGrad)" strokeWidth="7" strokeLinejoin="round" />
-            <polygon points="86,8 124,8 162,48 124,88 86,88 124,48" fill="none" stroke="url(#vdpChevGrad)" strokeWidth="7" strokeLinejoin="round" />
-            <polygon points="18,18 42,18 70,48 42,78 18,78 46,48" fill="rgba(255,168,36,0.22)" />
-            <polygon points="96,18 120,18 148,48 120,78 96,78 124,48" fill="rgba(255,168,36,0.22)" />
-          </svg>
-
-          {/* Subtle warm orange rim wash behind right menu buttons for contrast */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-y-0 right-0 w-[44vw] max-w-[620px] bg-gradient-to-l from-[#080b12]/62 via-[#080b12]/28 to-transparent -z-10"
-          />
-
-          {/* TOP BAR: Driver Profile + Live Level/XP (left) | Live Cash + Audio Bell (right) */}
-          <header className="relative z-10 flex items-start justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setShowProgressionModal(true)}
-              className="vdp-glass-pill group flex items-center gap-3 sm:gap-3.5 pl-1.5 pr-5 py-1.5 rounded-full hover:border-[#FFBE0B]/65 transition-colors cursor-pointer"
-              aria-label={`Driver profile, level ${playerLevel.level}`}
-            >
-              <div className="w-11 h-11 sm:w-[54px] sm:h-[54px] rounded-full bg-gradient-to-b from-[#33394a] to-[#12151f] border-[2.5px] border-white/85 flex items-center justify-center shrink-0 shadow-inner">
-                <User className="w-7 h-7 sm:w-8 sm:h-8 text-slate-200 group-hover:text-white transition-colors" strokeWidth={1.9} />
-              </div>
-              <div className="text-left min-w-[128px] sm:min-w-[180px]">
-                <div className="font-display italic font-bold text-base sm:text-xl text-white leading-tight tracking-wide drop-shadow">
-                  Driver
-                </div>
-                <div className="flex items-center gap-2.5 mt-1">
-                  <span className="font-display italic font-bold text-xs sm:text-sm text-slate-200 whitespace-nowrap">
-                    Lv {playerLevel.level}
-                  </span>
-                  <div className="flex-1 h-[7px] sm:h-[8px] rounded-full bg-white/15 overflow-hidden border border-white/10">
-                    <div
-                      className="h-full w-full origin-left bg-gradient-to-r from-[#ff9e00] via-[#ffbe0b] to-[#ffe066] shadow-[0_0_10px_rgba(255,190,11,0.65)] transition-transform duration-300"
-                      style={{ transform: `scaleX(${Math.max(0.06, playerLevel.progress)})` }}
-                    />
-                  </div>
-                </div>
-              </div>
+        <div className="vdp-home pointer-events-auto fixed inset-0 z-10">
+          <img src={homeSunsetBg} alt="" aria-hidden="true" className="vdp-home-art" draggable={false} />
+          <div className="vdp-home-shade" aria-hidden="true" />
+          <header className="vdp-home-header">
+            <button type="button" className="vdp-home-profile" onClick={() => setShowProgressionModal(true)} aria-label={`Driver profile, level ${playerLevel.level}`}>
+              <span className="vdp-home-avatar"><User strokeWidth={1.8} /></span>
+              <span className="vdp-home-profile-data">
+                <strong>Driver</strong>
+                <span className="vdp-home-xp"><span>Lv {playerLevel.level}</span><span className="vdp-home-xp-track"><span style={{ width: `${playerLevel.progress * 100}%` }} /></span></span>
+              </span>
             </button>
-
-            <div className="flex items-center gap-2.5 sm:gap-3">
-              {/* Single Currency: Cash (live saveData.coins) */}
-              <div className="vdp-glass-pill flex items-center gap-2 sm:gap-2.5 pl-2 pr-1.5 py-1.5 rounded-full">
-                <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-[#ffe680] via-[#ffbe0b] to-[#cc7a00] border border-[#fff2b2]/80 flex items-center justify-center shadow-[0_0_12px_rgba(255,190,11,0.45)] shrink-0">
-                  <Coins className="w-4 h-4 text-[#201400]" strokeWidth={2.5} />
-                </span>
-                <span className="font-display italic font-extrabold text-base sm:text-xl text-white tabular-nums tracking-tight px-0.5">
-                  {saveData.coins.toLocaleString()}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowProgressionModal(true)}
-                  className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-transparent hover:bg-[#FFBE0B] text-[#FFBE0B] hover:text-[#080B10] flex items-center justify-center transition-colors cursor-pointer"
-                  aria-label="Daily bonus cash"
-                  title="Claim Daily Cash"
-                >
-                  <Plus className="w-4 h-4 sm:w-[18px] sm:h-[18px]" strokeWidth={2.6} />
-                </button>
-              </div>
-
-              {/* Bell / Audio Mute Toggle */}
-              <button
-                type="button"
-                onClick={onToggleMute}
-                className="vdp-glass-pill w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center text-white hover:border-[#FFBE0B]/65 transition-colors cursor-pointer"
-                aria-label={telemetry.audioMuted ? 'Unmute audio' : 'Mute audio'}
-                title={telemetry.audioMuted ? 'Audio Muted' : 'Audio On'}
-              >
-                {telemetry.audioMuted ? (
-                  <BellOff className="w-5 h-5 text-slate-300" />
-                ) : (
-                  <Bell className="w-5 h-5 text-white fill-white" />
-                )}
+            <div className="vdp-home-wallet">
+              <button type="button" className="vdp-home-cash" onClick={() => setShowProgressionModal(true)} aria-label={`Cash: ${saveData.coins.toLocaleString()}. View rewards`}>
+                <span className="vdp-home-coin"><Coins strokeWidth={2.6} /></span>
+                <strong>{saveData.coins.toLocaleString()}</strong><Plus className="vdp-home-plus" />
+              </button>
+              <button type="button" className="vdp-home-icon vdp-home-audio" onClick={onToggleMute} aria-label={telemetry.audioMuted ? 'Unmute audio' : 'Mute audio'}>
+                {telemetry.audioMuted ? <BellOff /> : <Bell fill="currentColor" />}
               </button>
             </div>
           </header>
-
-          {/* MIDDLE ROW: Left Vertical Utility Rail | Open Car Focal Zone | Right Slanted Action Stack */}
-          <div className="relative z-10 flex items-center justify-between gap-4 my-auto py-4">
-            {/* Left Vertical Utility Rail */}
-            <aside aria-label="Quick actions" className="flex flex-col gap-3 sm:gap-3.5">
-              <button
-                type="button"
-                onClick={() => setShowProgressionModal(true)}
-                className={`vdp-rail-btn relative w-12 h-12 sm:w-[60px] sm:h-[60px] rounded-[16px] flex items-center justify-center ${
-                  canClaimDaily ? 'is-gold text-[#FFBE0B]' : 'text-[#FFBE0B]'
-                }`}
-                aria-label="Daily Bonus Crate"
-                title="Daily Bonus Crate"
-              >
-                <Gift className="w-6 h-6 sm:w-7 sm:h-7 fill-[#FFBE0B]/20" strokeWidth={2.2} />
-                {canClaimDaily && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#ff3b30] border-2 border-[#080B10] shadow-[0_0_8px_rgba(255,59,48,0.8)]" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowProgressionModal(true)}
-                className="vdp-rail-btn relative w-12 h-12 sm:w-[60px] sm:h-[60px] rounded-[16px] flex items-center justify-center text-white"
-                aria-label="Daily and Weekly Challenges"
-                title="Challenges"
-              >
-                <Calendar className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={2.1} />
-                {(dailyObjReady || weeklyReady) && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#FFBE0B] border-2 border-[#080B10]" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowProgressionModal(true)}
-                className="vdp-rail-btn w-12 h-12 sm:w-[60px] sm:h-[60px] rounded-[16px] flex items-center justify-center text-white"
-                aria-label="Records and Progression"
-                title="Records & Unlocks"
-              >
-                <Trophy className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={2.1} />
-              </button>
-            </aside>
-
-            {/* Right Slanted Parallelogram Menu Stack */}
-            <nav
-              aria-label="Main menu"
-              className="flex flex-col items-end gap-3 sm:gap-4 pr-1 sm:pr-3 md:pr-5"
-            >
-              <button
-                type="button"
-                onClick={() => switchMenuTab('modes')}
-                className="vdp-slant vdp-slant-gold w-[216px] sm:w-[310px] md:w-[368px] lg:w-[404px] h-[58px] sm:h-[78px] md:h-[90px] rounded-[6px] px-5 sm:px-8 flex items-center justify-between"
-              >
-                <span className="vdp-slant-inner flex items-center gap-3 sm:gap-5">
-                  {/* Crisp checkered flag SVG matching reference */}
-                  <svg
-                    viewBox="0 0 36 36"
-                    className="w-7 h-7 sm:w-9 sm:h-9 md:w-11 md:h-11 shrink-0"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <path d="M7 5L5 31" stroke="#090b10" strokeWidth="3.2" strokeLinecap="round" />
-                    <path d="M8 7C14 4 21 10 29 7L27 21C19 24 13 18 7 21Z" fill="#090b10" />
-                    <path d="M12.5 7.2L11.8 13.4L17 14L17.6 8C15.8 7.5 14 7 12.5 7.2Z" fill="#ffbe0b" />
-                    <path d="M22.8 8.3L22.2 14.3L27.4 13.5L28 7.6C26.2 8.2 24.5 8.5 22.8 8.3Z" fill="#ffbe0b" />
-                    <path d="M7.8 14L7.2 20L11.4 19.6L12 13.4L7.8 14Z" fill="#ffbe0b" />
-                    <path d="M17 14L16.4 20.1L21.7 20.4L22.3 14.3L17 14Z" fill="#ffbe0b" />
-                  </svg>
-                  <span className="font-display italic font-black uppercase tracking-[0.04em] text-3xl sm:text-4xl md:text-[46px] leading-none">
-                    Play
-                  </span>
-                </span>
-                <ChevronRight className="vdp-slant-inner w-7 h-7 sm:w-9 sm:h-9 text-[#090b10]" strokeWidth={3.2} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => switchMenuTab('garage')}
-                className="vdp-slant vdp-slant-dark w-[198px] sm:w-[278px] md:w-[326px] lg:w-[356px] h-[46px] sm:h-[58px] md:h-[64px] rounded-[5px] px-5 sm:px-8 flex items-center gap-3.5 sm:gap-5"
-              >
-                {/* Crisp Garage bay SVG icon matching reference */}
-                <svg
-                  viewBox="0 0 28 24"
-                  className="vdp-slant-inner w-6 h-5 sm:w-7 sm:h-6 text-white shrink-0"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path d="M2 10L14 3l12 7v11h-4v-9H6v9H2V10z" />
-                  <rect x="8" y="14" width="12" height="2" rx="0.5" />
-                  <rect x="8" y="18" width="12" height="2.2" rx="0.5" />
-                </svg>
-                <span className="vdp-slant-inner font-display italic font-extrabold uppercase tracking-[0.06em] text-lg sm:text-2xl md:text-[25px] leading-none">
-                  Garage
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowProgressionModal(true)}
-                className="vdp-slant vdp-slant-dark w-[188px] sm:w-[264px] md:w-[308px] lg:w-[334px] h-[46px] sm:h-[58px] md:h-[64px] rounded-[5px] px-5 sm:px-8 flex items-center gap-3.5 sm:gap-5"
-              >
-                <BarChart3 className="vdp-slant-inner w-6 h-6 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.5} />
-                <span className="vdp-slant-inner font-display italic font-extrabold uppercase tracking-[0.06em] text-lg sm:text-2xl md:text-[25px] leading-none">
-                  Progression
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(true)}
-                className="vdp-slant vdp-slant-dark w-[178px] sm:w-[250px] md:w-[290px] lg:w-[314px] h-[46px] sm:h-[58px] md:h-[64px] rounded-[5px] px-5 sm:px-8 flex items-center gap-3.5 sm:gap-5"
-              >
-                <Settings className="vdp-slant-inner w-6 h-6 sm:w-7 sm:h-7 text-white shrink-0" strokeWidth={2.3} />
-                <span className="vdp-slant-inner font-display italic font-extrabold uppercase tracking-[0.06em] text-lg sm:text-2xl md:text-[25px] leading-none">
-                  Settings
-                </span>
-              </button>
-            </nav>
-          </div>
-
-          {/* BOTTOM BAR: Event Drift Challenge Banner (left) | Fullscreen Toggle (right) */}
-          <footer className="relative z-10 flex items-end justify-between gap-3">
-            <button
-              type="button"
-              onClick={handleLaunchDriftEvent}
-              className="vdp-event-card group flex items-center gap-3 sm:gap-4 pl-2 pr-4 sm:pr-5 py-2 text-left"
-            >
-              {/* Angled orange corner accents echoing the reference banner */}
-              <span aria-hidden="true" className="pointer-events-none absolute -top-[1px] -left-[1px] w-4 h-4 border-t-2 border-l-2 border-[#ffd166] rounded-tl-[8px]" />
-              <span aria-hidden="true" className="pointer-events-none absolute -bottom-[1px] -right-[1px] w-4 h-4 border-b-2 border-r-2 border-[#ffd166] rounded-br-[8px]" />
-
-              <div className="w-[86px] h-[54px] sm:w-[122px] sm:h-[68px] rounded-[5px] overflow-hidden shrink-0 border border-white/15 bg-[#121620]">
-                <img
-                  src={modeRacingImg}
-                  alt=""
-                  className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
-                />
-              </div>
-              <div className="pr-1">
-                <div className="font-display italic font-black uppercase tracking-[0.08em] text-sm sm:text-xl text-[#ff9f1c] leading-none drop-shadow">
-                  Event
-                </div>
-                <div className="flex items-center gap-1.5 mt-1 sm:mt-1.5">
-                  <span className="font-display italic font-black uppercase tracking-[0.03em] text-sm sm:text-lg text-white leading-none whitespace-nowrap">
-                    Drift Challenge
-                  </span>
-                  <span className="inline-flex items-center text-[#ff9f1c] group-hover:translate-x-1 transition-transform">
-                    <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5 -mr-2.5" strokeWidth={3.2} />
-                    <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={3.2} />
-                  </span>
-                </div>
-              </div>
+          <aside className="vdp-home-rail" aria-label="Quick actions">
+            <button type="button" className="vdp-home-icon vdp-home-gift" onClick={() => setShowProgressionModal(true)} aria-label="Daily Bonus Crate">
+              <Gift />{canClaimDaily && <span className="vdp-home-dot" />}
             </button>
-
-            <button
-              type="button"
-              onClick={handleToggleFullscreen}
-              className="vdp-glass-pill w-11 h-11 sm:w-[54px] sm:h-[54px] rounded-[14px] flex items-center justify-center text-white hover:border-[#FFBE0B]/65 transition-colors cursor-pointer"
-              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-            >
-              {isFullscreen ? (
-                <Minimize2 className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.4} />
-              ) : (
-                <Maximize2 className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.4} />
-              )}
+            <button type="button" className="vdp-home-icon" onClick={() => setShowProgressionModal(true)} aria-label="Daily and Weekly Challenges"><Calendar />{(dailyObjReady || weeklyReady) && <span className="vdp-home-dot" />}</button>
+            <button type="button" className="vdp-home-icon" onClick={() => setShowProgressionModal(true)} aria-label="Records and Progression"><Trophy /></button>
+          </aside>
+          <nav className="vdp-home-nav" aria-label="Main menu">
+            <button type="button" className="vdp-home-action vdp-home-play" onClick={() => switchMenuTab('modes')}>
+              <Flag /><span>Play</span><ChevronRight className="vdp-home-chevron" />
             </button>
+            <button type="button" className="vdp-home-action" onClick={() => switchMenuTab('garage')}><Warehouse /><span>Garage</span></button>
+            <button type="button" className="vdp-home-action" onClick={() => setShowProgressionModal(true)}><BarChart3 /><span>Progression</span></button>
+            <button type="button" className="vdp-home-action" onClick={() => setShowSettingsModal(true)}><Settings /><span>Settings</span></button>
+          </nav>
+          <footer className="vdp-home-footer">
+            <button type="button" className="vdp-home-event" onClick={handleLaunchDriftEvent}>
+              <img src={modeRacingImg} alt="" draggable={false} />
+              <span><strong>Event</strong><span>Drift Challenge</span></span>
+              <ChevronRight />
+            </button>
+            <button type="button" className="vdp-home-icon vdp-home-fullscreen" onClick={handleToggleFullscreen} aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}>{isFullscreen ? <Minimize2 /> : <Maximize2 />}</button>
           </footer>
         </div>
       )}
@@ -2223,7 +1979,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
               <button
                 type="button"
-                onClick={() => switchMenuTab('tracks')}
+                onClick={handleLaunchModeCard}
                 className="vdp-btn-secondary px-3.5 py-2.5 text-xs font-display italic font-bold uppercase tracking-wider flex items-center gap-1.5"
               >
                 <MapPin className="w-3.5 h-3.5 text-[#FFBE0B]" />
@@ -2237,7 +1993,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               className="vdp-slant vdp-slant-gold ml-auto px-8 sm:px-14 h-[52px] sm:h-[60px] rounded-md flex items-center justify-center gap-2.5"
             >
               <span className="vdp-slant-inner font-display italic font-black text-2xl sm:text-3xl tracking-wide leading-none">
-                Start
+                Continue
               </span>
               <Play className="vdp-slant-inner w-5 h-5 sm:w-6 sm:h-6 fill-[#0b0e14] text-[#0b0e14]" />
             </button>

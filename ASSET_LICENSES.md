@@ -57,3 +57,9 @@ Versions shown are the resolved dependency families in this build. Exact npm ver
 - The creator's account supplies an origin for the game. Original inputs, citation records and human contributions remain unverified. Google does not claim original output ownership under the reviewed terms, which does not establish a copyright claim, exclusivity, or clearance of third-party rights. See [GAME_PROVENANCE.md](./GAME_PROVENANCE.md).
 - No formal trademark, design-rights, code-similarity, or Playgama catalog originality clearance was performed. Platform assessment of AI-assisted content remains open.
 - Verify that the actual storefront preserves the notice, matching source and replaceable runtime for recipients, or offers a no-charge copy of the complete ZIP with those materials. Review any storefront or publisher terms for restrictions that conflict with LGPL permissions. If a platform substitutes its own Bridge binary, the source shipped or made available must match the version recipients receive. Hosted behaviour is unverified because this build was not uploaded.
+
+### Sunset GT redesign (2027-01-02)
+
+- `src/assets/images/sunset_gt_home.webp`: original AI-generated game key art based on the project owner's supplied concept, with interface elements excluded; compressed to WebP for runtime. It is illustrative menu/loading artwork, not a screenshot of the driveable in-game model.
+- `src/game/gtBody.ts`: original authored procedural GT chassis mesh used by the existing starter-car rig in the garage and gameplay. No third-party vehicle mesh, logo, or brand was introduced. This review does not establish exclusive rights or formal clearance.
+- The AI Studio reference folder remains in source control for review but is omitted from the production bundle.
