@@ -20,9 +20,9 @@ export interface CarModelSpec {
 export const CAR_ROSTER: CarModelSpec[] = [
   {
     id: 'veloce_s7',
-    name: 'Veloce S7',
-    carClass: 'Hypercar',
-    subtitle: 'Mid-engine teardrop aero icon',
+    name: 'Veloce S7 GT',
+    carClass: 'Widebody GT',
+    subtitle: 'Midnight widebody · aero track coupe',
     cost: 0,
     baseStats: { topSpeed: 80, driftGrip: 72, nitroBoost: 74 },
     topSpeedKmh: 262,

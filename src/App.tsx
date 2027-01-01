@@ -40,7 +40,7 @@ import {
 } from './game/missions';
 import { emitTelemetry, emitTelemetryOnce, setTelemetryContext } from './game/telemetry';
 import { preloadRacingDriver } from './game/racingDriver';
-import loadingSunsetBg from './assets/images/loading_sunset_city_1798818511819.jpg';
+import loadingSunsetBg from './assets/images/sunset_gt_home.webp';
 import {
   CarId,
   ControlLayout,

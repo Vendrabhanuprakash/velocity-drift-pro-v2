@@ -3,6 +3,8 @@ import {
   FOUNDRY_RINGS,
   FOUNDRY_SPAWNS,
   FOUNDRY_TRUCK_COUNT,
+  FOUNDRY_YARD_HALF_X,
+  FOUNDRY_YARD_HALF_Z,
   FOUNDRY_PROPS,
   queryFoundrySurface,
   sampleFoundryTruck,
@@ -447,8 +449,8 @@ export class FoundrySimulation {
     if (
       !Number.isFinite(this.x + this.y + this.z) ||
       this.y < -12 ||
-      Math.abs(this.x) > 136 ||
-      Math.abs(this.z) > 130
+      Math.abs(this.x) > FOUNDRY_YARD_HALF_X ||
+      Math.abs(this.z) > FOUNDRY_YARD_HALF_Z
     ) {
       this.reset();
     }

@@ -25,7 +25,7 @@ import { CAR_ROSTER } from '../garage';
 
 const STEP = 1 / 120;
 
-test('arena chunk builders compose cleanly with valid traffic loops', () => {
+test('arena chunk builders compose cleanly with traffic disabled for freestyle', () => {
   const yard = buildFoundryYardSurfaces();
   const mid = buildFoundryMidSurfaces();
   const sky = buildFoundrySkySurfaces();
@@ -33,7 +33,7 @@ test('arena chunk builders compose cleanly with valid traffic loops', () => {
   assert.equal(FOUNDRY_RINGS.length, 2);
   assert.equal(FOUNDRY_PROPS.length, 15);
   assert.equal(FOUNDRY_LANE_COUNT, 5);
-  assert.equal(FOUNDRY_TRUCK_COUNT, 10);
+  assert.equal(FOUNDRY_TRUCK_COUNT, 0, "freestyle arena has no AI traffic");
 
   for (let i = 0; i < FOUNDRY_TRUCK_COUNT; i++) {
     const p0 = sampleFoundryTruck(i, 0);
@@ -255,15 +255,15 @@ test('solid collision push-out blocks walls/obstacles/banks while permitting smo
   assert.equal(resolveFoundrySolidCollisions(116.5, 0.2, 95).hit, false);
   assert.equal(resolveFoundrySolidCollisions(-80.2, 0.2, -18).hit, false); // west-bowl low side
 
-  // Side/back walls under ramps, banks, arch footings, containers, and poles MUST block
+  // Side/back walls under ramps, banks and existing containers MUST block
   assert.equal(resolveFoundrySolidCollisions(-64.5, 0.5, -55).hit, true);  // mid-access side
   assert.equal(resolveFoundrySolidCollisions(-58, 2.0, -20.0).hit, true);  // mid-access back
   assert.equal(resolveFoundrySolidCollisions(-64.5, 20.5, 75).hit, true);  // sky-access side
   assert.equal(resolveFoundrySolidCollisions(101, 2.0, 86.2).hit, true);   // drop-chute side
   assert.equal(resolveFoundrySolidCollisions(-92.5, 0.5, -18).hit, true);  // west-bowl back wall
-  assert.equal(resolveFoundrySolidCollisions(-16.5, 0.5, -64).hit, true);  // arch footing
+  assert.equal(resolveFoundrySolidCollisions(-16.5, 0.5, -64).hit, false); // removed arch footing
   assert.equal(resolveFoundrySolidCollisions(-112, 1.0, -114).hit, true);  // container
-  assert.equal(resolveFoundrySolidCollisions(122, 1.0, 118).hit, true);    // floodlight mast
+  assert.equal(resolveFoundrySolidCollisions(122, 1.0, 118).hit, false); // removed floodlight mast
 
   // Upper-tier high-deck column must NOT block cars driving on the yard floor below it
   assert.equal(resolveFoundrySolidCollisions(49, 0.2, 92.5).hit, false);

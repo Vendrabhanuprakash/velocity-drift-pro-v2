@@ -79,7 +79,7 @@ export const DEFAULT_SAVE_DATA: GameSaveData = {
   unlockedCars: ['veloce_s7'],
   equippedCar: 'veloce_s7',
   unlockedPaints: ['liquid_silver', 'midnight_blue'],
-  equippedPaint: 'liquid_silver',
+  equippedPaint: 'midnight_blue',
   unlockedSpoilers: ['gt_wing'],
   equippedSpoiler: 'gt_wing',
   unlockedRims: ['gunmetal'],

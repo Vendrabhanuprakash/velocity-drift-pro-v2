@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createGtBodyGeometry, GT_BODY_STATIONS } from './gtBody';
 import { ProceduralTextures } from './textures';
 import { CarCustomization, RacerConfig } from '../types/racing';
 import { getPaintFinish, getRimFinish, getUnderglowSpec } from './garage';
@@ -42,198 +43,9 @@ export interface SupercarRig {
   dispose: () => void;
 }
 
-interface BodyStation {
-  z: number;
-  halfW: number;      // outer fender / shoulder max half-width
-  shoulderY: number;  // height at upper fender crest
-  centerY: number;    // height at car centerline (hood / cowl / decklid)
-  midW: number;       // waist half-width (sculpted lower door line)
-  midY: number;       // vertical position of side undercut crease
-  sillW: number;      // lower sill half-width
-  underY: number;     // lower underbody Y
-  domeLift?: number;  // subtle GT hood power-dome crest lift
-}
-
-/**
- * Aggressive, low-slung widebody GT sports coupe silhouette modeled on the
- * homepage hero car: long sculpted power-dome hood, taut waist, flared rear
- * haunches, crisp front nose, and tucked rear fascia.
- */
-const HULL_KEY_STATIONS: BodyStation[] = [
-  // Tucked curved rear bumper & fascia sweeping cleanly into carbon rear diffuser
-  { z: -2.22, halfW: 0.78, shoulderY: 0.77, centerY: 0.76,  midW: 0.84, midY: 0.50, sillW: 0.70, underY: 0.30, domeLift: 0.0 },
-  { z: -2.02, halfW: 0.94, shoulderY: 0.84, centerY: 0.80,  midW: 0.96, midY: 0.53, sillW: 0.76, underY: 0.25, domeLift: 0.008 },
-  // Wide muscular rear haunches over rear tires (z = -1.30)
-  { z: -1.70, halfW: 1.03, shoulderY: 0.90, centerY: 0.83,  midW: 1.02, midY: 0.56, sillW: 0.76, underY: 0.23, domeLift: 0.008 },
-  { z: -1.30, halfW: 1.06, shoulderY: 0.925, centerY: 0.835, midW: 1.03, midY: 0.57, sillW: 0.72, underY: 0.23, domeLift: 0.006 },
-  { z: -0.86, halfW: 1.00, shoulderY: 0.88, centerY: 0.81,  midW: 0.95, midY: 0.53, sillW: 0.78, underY: 0.21, domeLift: 0.004 },
-  // Sculpted taut door waist catching warm sunset / cool headlight reflections
-  { z: -0.44, halfW: 0.935, shoulderY: 0.835, centerY: 0.78, midW: 0.88, midY: 0.49, sillW: 0.85, underY: 0.195, domeLift: 0.0 },
-  { z:  0.05, halfW: 0.935, shoulderY: 0.825, centerY: 0.77, midW: 0.885, midY: 0.48, sillW: 0.86, underY: 0.195, domeLift: 0.0 },
-  { z:  0.52, halfW: 0.955, shoulderY: 0.815, centerY: 0.76, midW: 0.915, midY: 0.485, sillW: 0.86, underY: 0.195, domeLift: 0.012 },
-  // Long aggressive GT front hood with raised power-dome crease
-  { z:  0.94, halfW: 1.00, shoulderY: 0.81, centerY: 0.735, midW: 0.975, midY: 0.49, sillW: 0.81, underY: 0.195, domeLift: 0.032 },
-  // Wide flared front fenders over front tires (z = +1.34)
-  { z:  1.34, halfW: 1.03, shoulderY: 0.795, centerY: 0.695, midW: 0.995, midY: 0.48, sillW: 0.74, underY: 0.195, domeLift: 0.036 },
-  { z:  1.78, halfW: 0.955, shoulderY: 0.675, centerY: 0.59, midW: 0.935, midY: 0.42, sillW: 0.82, underY: 0.195, domeLift: 0.024 },
-  // Sharp low sweeping GT nose above wide honeycomb grille
-  { z:  2.10, halfW: 0.82, shoulderY: 0.535, centerY: 0.485, midW: 0.855, midY: 0.34, sillW: 0.77, underY: 0.19, domeLift: 0.010 },
-  { z:  2.29, halfW: 0.61, shoulderY: 0.435, centerY: 0.405, midW: 0.69, midY: 0.295, sillW: 0.62, underY: 0.195, domeLift: 0.0 },
-];
-
-/**
- * Generates a seamless compound-curved widebody GT coupe lower hull by lofting
- * smooth spline cross-sections along Z with sculpted wheel-arch recesses.
- */
-function createLoftedBodyHull(): THREE.BufferGeometry {
-  const cTop = new THREE.CatmullRomCurve3(
-    HULL_KEY_STATIONS.map((s) => new THREE.Vector3(s.halfW, s.shoulderY, s.z)),
-    false,
-    'centripetal',
-    0.5
-  );
-  const cMid = new THREE.CatmullRomCurve3(
-    HULL_KEY_STATIONS.map((s) => new THREE.Vector3(s.midW, s.midY, s.z)),
-    false,
-    'centripetal',
-    0.5
-  );
-  const cBot = new THREE.CatmullRomCurve3(
-    HULL_KEY_STATIONS.map((s) => new THREE.Vector3(s.sillW, s.underY, s.z)),
-    false,
-    'centripetal',
-    0.5
-  );
-  const cCenter = new THREE.CatmullRomCurve3(
-    HULL_KEY_STATIONS.map((s) => new THREE.Vector3(s.centerY, s.domeLift ?? 0, s.z)),
-    false,
-    'centripetal',
-    0.5
-  );
-
-  const zSteps = 60;
-  const halfPts = 16;
-  const ringPts = halfPts * 2 + 1;
-
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  const pTop = new THREE.Vector3();
-  const pMid = new THREE.Vector3();
-  const pBot = new THREE.Vector3();
-  const pCen = new THREE.Vector3();
-
-  const wheelRecess = (z: number, y: number): number => {
-    let pull = 0;
-    const wheels = [
-      { cz: 1.34, cy: 0.365, r: 0.455, strength: 0.36 },
-      { cz: -1.30, cy: 0.375, r: 0.485, strength: 0.40 },
-    ];
-    for (const w of wheels) {
-      const dz = z - w.cz;
-      const dy = y - w.cy;
-      const d = Math.sqrt(dz * dz + dy * dy);
-      if (d < w.r && y < w.cy + w.r * 0.90) {
-        const k = 1 - d / w.r;
-        const smooth = k * k * (3 - 2 * k);
-        pull = Math.max(pull, smooth * w.strength);
-      }
-    }
-    return pull;
-  };
-
-  for (let i = 0; i <= zSteps; i++) {
-    const t = i / zSteps;
-    cTop.getPoint(t, pTop);
-    cMid.getPoint(t, pMid);
-    cBot.getPoint(t, pBot);
-    cCenter.getPoint(t, pCen);
-
-    const z = pTop.z;
-    const halfW = pTop.x;
-    const shoulderY = pTop.y;
-    const midW = pMid.x;
-    const midY = pMid.y;
-    const sillW = pBot.x;
-    const underY = pBot.y;
-    const centerY = pCen.x;
-    const domeLift = pCen.y;
-
-    const rx = new Float32Array(halfPts + 1);
-    const ry = new Float32Array(halfPts + 1);
-
-    // Sculpted GT coupe cross-section: crisp side crease + flat hood shoulder + power dome
-    rx[0] = 0; ry[0] = underY;
-    rx[1] = sillW * 0.50; ry[1] = underY;
-    rx[2] = sillW * 0.84; ry[2] = underY + 0.008;
-    rx[3] = sillW * 0.98; ry[3] = underY + 0.025;
-    rx[4] = THREE.MathUtils.lerp(sillW, midW, 0.36); ry[4] = THREE.MathUtils.lerp(underY + 0.025, midY, 0.30);
-    rx[5] = THREE.MathUtils.lerp(sillW, midW, 0.78); ry[5] = THREE.MathUtils.lerp(underY + 0.025, midY, 0.68);
-    rx[6] = midW; ry[6] = midY;
-    rx[7] = THREE.MathUtils.lerp(midW, halfW, 0.45) + 0.016; ry[7] = THREE.MathUtils.lerp(midY, shoulderY, 0.34);
-    rx[8] = THREE.MathUtils.lerp(midW, halfW, 0.84) + 0.022; ry[8] = THREE.MathUtils.lerp(midY, shoulderY, 0.66);
-    rx[9] = halfW; ry[9] = THREE.MathUtils.lerp(midY, shoulderY, 0.88);
-    rx[10] = halfW * 0.95; ry[10] = shoulderY;
-    rx[11] = halfW * 0.84; ry[11] = THREE.MathUtils.lerp(shoulderY, centerY, 0.14) + domeLift * 0.15;
-    rx[12] = halfW * 0.68; ry[12] = THREE.MathUtils.lerp(shoulderY, centerY, 0.38) + domeLift * 0.25;
-    rx[13] = halfW * 0.50; ry[13] = THREE.MathUtils.lerp(shoulderY, centerY, 0.64) + domeLift * 0.55;
-    rx[14] = halfW * 0.30; ry[14] = THREE.MathUtils.lerp(shoulderY, centerY, 0.86) + domeLift * 0.92;
-    rx[15] = halfW * 0.13; ry[15] = THREE.MathUtils.lerp(shoulderY, centerY, 0.97) + domeLift;
-    rx[16] = 0; ry[16] = centerY + domeLift;
-
-    const rearCurve = z < -1.80 ? Math.pow((-1.80 - z) / 0.42, 2) * 0.12 : 0;
-    const frontCurve = z > 1.78 ? Math.pow((z - 1.78) / 0.51, 2) * 0.14 : 0;
-
-    for (let k = 2; k <= 9; k++) {
-      const pull = wheelRecess(z, ry[k]);
-      rx[k] = Math.max(0.50, rx[k] - pull);
-    }
-
-    for (let j = 0; j < ringPts; j++) {
-      const isLeft = j <= halfPts;
-      const idx = isLeft ? j : ringPts - 1 - j;
-      const x = isLeft ? -rx[idx] : rx[idx];
-      const y = ry[idx];
-      const normX = Math.min(1, Math.abs(x) / Math.max(0.01, halfW));
-      const zWarp = z + (rearCurve - frontCurve) * normX * normX;
-      positions.push(x, y, zWarp);
-      uvs.push(j / (ringPts - 1), t);
-    }
-  }
-
-  for (let i = 0; i < zSteps; i++) {
-    for (let j = 0; j < ringPts - 1; j++) {
-      const a = i * ringPts + j;
-      const b = (i + 1) * ringPts + j;
-      const c = (i + 1) * ringPts + (j + 1);
-      const d = i * ringPts + (j + 1);
-      indices.push(a, b, d, b, c, d);
-    }
-  }
-
-  const rearCenterIdx = positions.length / 3;
-  positions.push(0, 0.52, HULL_KEY_STATIONS[0].z - 0.02);
-  uvs.push(0.5, 0);
-  for (let j = 0; j < ringPts - 1; j++) {
-    indices.push(rearCenterIdx, j + 1, j);
-  }
-
-  const frontStart = zSteps * ringPts;
-  const frontCenterIdx = positions.length / 3;
-  positions.push(0, 0.34, HULL_KEY_STATIONS[HULL_KEY_STATIONS.length - 1].z + 0.02);
-  uvs.push(0.5, 1);
-  for (let j = 0; j < ringPts - 1; j++) {
-    indices.push(frontCenterIdx, frontStart + j, frontStart + j + 1);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
+// The hero body is authored independently of the original rig. All conformal
+// details use the same stations, preserving alignment and customization.
+const HULL_KEY_STATIONS = GT_BODY_STATIONS;
 
 /**
  * Generates a ribbon-like elliptical tube directly along a spline.
@@ -1034,14 +846,14 @@ export function createSupercar(
 
   // Crisp smoked automotive glass (clear driver visibility through windshield & side windows)
   const canopyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0b1624,
+    color: 0x101c31,
     metalness: 0.28,
     roughness: 0.03,
     clearcoat: 1.0,
     clearcoatRoughness: 0.02,
     reflectivity: 0.98,
     transparent: true,
-    opacity: 0.38,
+    opacity: 0.69,
     envMapIntensity: 1.75,
     depthWrite: false,
   });
@@ -1121,18 +933,19 @@ export function createSupercar(
   chassisGroup.add(exteriorRoofGroup);
 
   // 1. Compound-Curved Widebody GT Coupe Hull
-  const bodyHullGeo = createLoftedBodyHull();
+  const bodyHullGeo = createGtBodyGeometry();
   const bodyHull = new THREE.Mesh(bodyHullGeo, paintMat);
+  bodyHull.name = 'Veloce_GT_2027_body';
   bodyHull.castShadow = true;
   bodyHull.receiveShadow = true;
   chassisGroup.add(bodyHull);
   disposables.push(bodyHullGeo);
 
   // 1b. Dual Metallic Racing Stripes (Hood, Trunk Deck & Roof) — matches homepage hero look!
-  for (const sx of [-0.155, 0.155]) {
-    const hoodStripeGeo = createCenteredStripeGeometry(sampleHullTop, sx, 0.135, 0.88, 2.24, 0.0045, 28);
-    const trunkStripeGeo = createCenteredStripeGeometry(sampleHullTop, sx, 0.135, -2.18, -1.62, 0.0045, 16);
-    const roofStripeGeo = createRoofStripePatch(sx, 0.135);
+  for (const sx of [0]) {
+    const hoodStripeGeo = createCenteredStripeGeometry(sampleHullTop, sx, 0.235, 0.88, 2.24, 0.0045, 28);
+    const trunkStripeGeo = createCenteredStripeGeometry(sampleHullTop, sx, 0.235, -2.18, -1.62, 0.0045, 16);
+    const roofStripeGeo = createRoofStripePatch(sx, 0.235);
     chassisGroup.add(
       new THREE.Mesh(hoodStripeGeo, stripeMat),
       new THREE.Mesh(trunkStripeGeo, stripeMat)
@@ -1165,10 +978,10 @@ export function createSupercar(
   rearArchLipGeo.rotateY(Math.PI / 2);
 
   const wellSpecs = [
-    { x:  0.74, archX:  0.985, y: 0.405, z:  1.34, isFront: true },
-    { x: -0.74, archX: -0.985, y: 0.405, z:  1.34, isFront: true },
-    { x:  0.76, archX:  1.015, y: 0.420, z: -1.30, isFront: false },
-    { x: -0.76, archX: -1.015, y: 0.420, z: -1.30, isFront: false },
+    { x:  0.74, archX:  1.032, y: 0.405, z:  1.34, isFront: true },
+    { x: -0.74, archX: -1.032, y: 0.405, z:  1.34, isFront: true },
+    { x:  0.76, archX:  1.065, y: 0.420, z: -1.30, isFront: false },
+    { x: -0.76, archX: -1.065, y: 0.420, z: -1.30, isFront: false },
   ];
   for (const w of wellSpecs) {
     const sign = Math.sign(w.x);
